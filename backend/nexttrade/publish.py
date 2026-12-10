@@ -93,6 +93,29 @@ def main() -> None:
             h4_sleeve=fade.get("sleeve"),
         )
     )
+    ideas = universe.get("fresh_ideas") or {}
+    parts = []
+    for row in ideas.get("hypotheses") or []:
+        parts.append(
+            "{name} n={n} mean={mean} t={t} holm={holm} stat={stat} sleeve={sleeve}".format(
+                name=row.get("name"),
+                n=row.get("n"),
+                mean=_round_or_none(row.get("costed_mean")),
+                t=_round_or_none(row.get("newey_west_t"), 3),
+                holm=row.get("holm"),
+                stat=row.get("stat_pass"),
+                sleeve=row.get("sleeve"),
+            )
+        )
+    if parts:
+        print(
+            "fresh_names={names} fresh_pbo={pbo} fresh_sleeve={sleeve} {rows}".format(
+                names=ideas.get("names"),
+                pbo=_round_or_none(ideas.get("pbo"), 3),
+                sleeve=ideas.get("sleeve"),
+                rows=" | ".join(parts),
+            )
+        )
     models = report.get("model_comparison") or {}
     scratch = models.get("scratch_signal") or {}
     pre = models.get("pretrained_signal") or {}
