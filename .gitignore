@@ -13,6 +13,7 @@ __pycache__/
 htmlcov/
 node_modules/
 frontend/dist/
+# Price cache and private research output (genomes, paths, snapshots). Never commit.
 /data/
 *.log
 .DS_Store

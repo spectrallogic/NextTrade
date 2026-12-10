@@ -77,6 +77,18 @@ flowchart LR
 
 Runtime libraries are permissive: FastAPI (MIT), Uvicorn (BSD), NumPy (BSD), httpx (BSD), psutil (BSD), pytest (MIT), React (MIT). This project does **not** depend on Freqtrade or OctoBot (GPL-3.0) or NautilusTrader (LGPL-3.0). ccxt is MIT and would be a reasonable way to add venues later; v1 calls the three public crypto REST APIs directly so the install stays small. The evaluation math is in-tree on purpose, so the multiple-testing code stays readable. vectorbt (Apache-2.0 for the open-source package) was not added.
 
+## Real data, without publishing the result
+
+`NEXTTRADE_MODE=real` builds a broad daily panel (current S&P 500 constituents, liquid ETFs, commodity futures, FX majors, and about 40 crypto pairs) from keyless Yahoo charts, with Coinbase and Kraken as reputable crypto fallbacks. The S&P file is the current membership, so it is survivorship-biased. That limitation is on the dashboard and in `ROADMAP.md`.
+
+The paper loop trades a liquid subset. Research sees the whole panel. Word-pair ideation runs when fitness stalls; those births go through the same trial log and the same gates. Milestones at +0.1%, +0.25%, +0.5%, +1% (checkpoint 1), and +2% are averages on out-of-sample, holdout, and live paper days only, after costs, and only after 60 trading days. A lockdown banner appears if a strategy clears the capital gates at a net pace of at least 0.1% per day over that kind of sample with the deflated Sharpe still passing.
+
+Results, genomes, and snapshots are written to `data/private/`, which is gitignored. They are not committed. The weekday GitHub Actions job recomputes and prints only whether lockdown fired. It does not upload artifacts or GitHub Pages. If the repo is made private, Actions minutes become limited; keep the job daily. See `docs/ALWAYS_ON.md`.
+
+```bash
+NEXTTRADE_MODE=real ./start.sh
+```
+
 ## What not to expect
 
 A durable +2% per day, unlevered, after costs, is not a realistic research result. Over 252 trading days that stretch is about 147×. The dashboard shows how often the path touches it (in the seeded demo: never) and the compounded pace of the path you actually have. Passing the gates on a short paper window would still be an engineering check, not proof. The confidence meter marks 568 and 2,269 daily observations for that reason.

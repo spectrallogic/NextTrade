@@ -34,6 +34,9 @@ export type StrategyRow = {
   funded: boolean;
   reasons: string[];
   spark: number[];
+  words?: string[];
+  holdout_mean?: number | null;
+  holdout_days?: number;
 };
 
 export type Snapshot = {
@@ -145,4 +148,23 @@ export type Snapshot = {
   generation: number;
   boot_ms: number;
   venues: string[];
+  milestones?: {
+    days: number;
+    min_days: number;
+    mean_daily: number;
+    max_drawdown: number;
+    deflated_sharpe: number;
+    enough_days: boolean;
+    highest_hit: string | null;
+    sample: string;
+    note: string;
+    checkpoints: { label: string; level: number; hit: boolean; status: string; checkpoint_1?: boolean; goal?: boolean }[];
+  };
+  lockdown?: { triggered: boolean; count: number; headline: string };
+  attribution?: {
+    by_class: { asset_class: string; symbols: number; contribution: number }[];
+    by_family: { family: string; label: string; n: number; funded: number; research_alloc: number; best_oos_sharpe: number; best_deflated_sharpe: number; word_seeds: string[][] }[];
+  };
+  ideas?: { id: string; words: string[]; family: string }[];
+  universe?: { symbols?: number; bars?: number; survivorship?: string; by_class?: Record<string, number> } | null;
 };

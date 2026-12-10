@@ -73,13 +73,17 @@ class Desk:
     def bootstrap(self) -> None:
         started = time.perf_counter()
         settings = self.settings
+        if settings.mode == "real":
+            self._bootstrap_real(started)
+            return
         history = settings.resolved_history_days() * settings.bars_per_day
         extra = 36
         if settings.mode == "paper":
-            self.warnings.append(
-                "Paper mode still simulates fills. Public data is used when a fetch succeeds; "
-                "otherwise the desk falls back to the demo tape."
-            )
+            self.warnings = [
+                "Paper mode still simulates fills. Use NEXTTRADE_MODE=real for the cached market panel.",
+                "The 2%/day line is a stretch, not a success criterion and not an input to sizing.",
+                "Live trading, deposits, and withdrawals are hard-disabled.",
+            ]
         self.tape = SyntheticTape(history + extra, seed=settings.seed, end=DEMO_END)
         research_market = self.tape.market.prefix(history)
         self.result = run_research(research_market, settings)
@@ -88,11 +92,101 @@ class Desk:
         self.boot_ms = (time.perf_counter() - started) * 1000.0
         self._sync_funded_targets()
 
+    def _bootstrap_real(self, started: float) -> None:
+        from nexttrade.config import apply_real_window
+        from nexttrade.data.history import fetch_intraday_subset, load_real_market
+
+        market, meta = load_real_market()
+        self.settings = apply_real_window(self.settings, market.n)
+        self.meta = meta
+        self.warnings = [
+            "Real daily prices. Fills are still paper. This is not a track record.",
+            meta.get("survivorship", ""),
+            meta.get("crypto_venue_note", ""),
+            "The 2%/day line is a stretch, not an input to sizing. Live trading is hard-disabled.",
+            "Social, opening-range, and 8:30am families have little to trade on daily bars.",
+            "Evolved parameters and this run's numbers stay in data/private, which is gitignored.",
+        ]
+        self.tape = None
+        self.result = run_research(market, self.settings)
+        self.cursor = market.n
+        self.monitor.bars = market.n
+        try:
+            meta["intraday_symbols"] = fetch_intraday_subset(meta.get("paper_subset") or [])
+        except Exception:
+            meta["intraday_symbols"] = 0
+        self.boot_ms = (time.perf_counter() - started) * 1000.0
+        self._sync_funded_targets()
+        self._write_private()
+
+    def _panel(self):
+        if self.tape is not None:
+            return self.tape.market
+        assert self.result is not None
+        return self.result.market
+
     def _prices(self) -> dict[str, float]:
-        assert self.tape is not None
-        bar = min(self.cursor, self.tape.market.n) - 1
-        close = self.tape.market.close[bar]
-        return {symbol: float(close[i]) for i, symbol in enumerate(self.tape.market.symbols)}
+        market = self._panel()
+        bar = min(self.cursor, market.n) - 1
+        close = market.close[bar]
+        return {symbol: float(close[i]) for i, symbol in enumerate(market.symbols)}
+
+    def _write_private(self) -> None:
+        """Persist the run outside git. Never call this with a path inside the repo tree that is tracked."""
+        import json
+        from pathlib import Path
+
+        assert self.result is not None
+        folder = Path("data/private")
+        folder.mkdir(parents=True, exist_ok=True)
+        snap = self.snapshot()
+        lockdown = snap.get("lockdown") or {}
+        report = {
+            "lockdown_triggered": bool(lockdown.get("triggered")),
+            "lockdown_headline": lockdown.get("headline"),
+            "milestones": snap.get("milestones"),
+            "attribution": snap.get("attribution"),
+            "universe": getattr(self, "meta", {}),
+            "trials": self.result.trials.n_trials,
+            "note": "Gitignored. Do not commit this file, the genomes, or the snapshot.",
+        }
+        # On a public CI runner, do not leave parameters or return paths behind.
+        if os_github_actions() and lockdown.get("triggered"):
+            report = {
+                "lockdown_triggered": True,
+                "withheld": True,
+                "note": "Details withheld. Re-run on a private machine. Do not publish this alpha.",
+            }
+            (folder / "LOCKDOWN").write_text("withheld\n", encoding="utf-8")
+        elif os_github_actions():
+            (folder / "status.json").write_text(
+                json.dumps(
+                    {
+                        "lockdown_triggered": bool(lockdown.get("triggered")),
+                        "symbols": (getattr(self, "meta", {}) or {}).get("symbols"),
+                        "withheld": True,
+                        "note": "Public runner. Parameters and paths are not stored.",
+                    }
+                ),
+                encoding="utf-8",
+            )
+        else:
+            (folder / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            (folder / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+            if not os_github_actions():
+                genomes = [
+                    {
+                        "id": view.genome.id,
+                        "family": view.genome.strategy_type,
+                        "words": list(view.genome.words),
+                        "params": view.genome.params,
+                        "sizing": view.genome.sizing,
+                        "risk": view.genome.risk,
+                        "funded": view.funded,
+                    }
+                    for view in self.result.strategies
+                ]
+                (folder / "genomes.json").write_text(json.dumps(genomes), encoding="utf-8")
 
     def _sync_funded_targets(self) -> None:
         """Funded book stays in cash unless a strategy cleared every gate."""
@@ -122,7 +216,8 @@ class Desk:
             self.funded.sleeve.rebalance(sleeve_targets, prices, costs, reason="gated_allocation")
 
     def step(self) -> None:
-        if self.tape is None or self.result is None:
+        # The real-data desk is recomputed by the scheduler. It does not invent bars.
+        if self.tape is None or self.result is None or self.settings.mode == "real":
             return
         if self.cursor >= self.tape.market.n:
             return
@@ -235,10 +330,9 @@ class Desk:
 
     def manual_kill(self) -> None:
         self.risk.halt_manual()
-        if self.tape is None:
-            return
         prices = self._prices()
-        costs = {s: cost_for(c) for s, c in zip(self.tape.market.symbols, self.tape.market.asset_classes)}
+        panel = self._panel()
+        costs = {s: cost_for(c) for s, c in zip(panel.symbols, panel.asset_classes)}
         self.funded.core.halted = True
         self.funded.sleeve.halted = True
         self.funded.core.flatten(prices, costs, reason="manual_kill")
@@ -253,7 +347,7 @@ class Desk:
         self.settings.power_level = level
 
     def snapshot(self) -> dict:
-        if self.result is None or self.tape is None:
+        if self.result is None:
             return {"ready": False}
         result = self.result
         bench = benchmark_block(result.daily_returns, self.settings)
@@ -295,6 +389,9 @@ class Desk:
                     "funded": view.funded,
                     "reasons": view.reasons,
                     "spark": view.spark,
+                    "words": list(genome.words),
+                    "holdout_mean": view.holdout_mean,
+                    "holdout_days": view.holdout_days,
                 }
             )
         power = self.settings.power()
@@ -302,7 +399,7 @@ class Desk:
             "ready": True,
             "mode": self.settings.mode,
             "live_trading": "hard_disabled",
-            "demo_time": (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(hours=int(self.tape.market.hour_index[self.cursor - 1]))).isoformat(),
+            "demo_time": (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(hours=int(self._panel().hour_index[self.cursor - 1]))).isoformat(),
             "wall_time": datetime.now(UTC).isoformat(),
             "warnings": self.warnings,
             "power": {
@@ -366,7 +463,12 @@ class Desk:
                 self.settings.twitter_daily_reads,
             ),
             "correlation": _correlation(result.market),
-            "markets": _markets(self.tape.market, self.cursor - 1),
+            "markets": _markets(self._panel(), self.cursor - 1, limit=12 if self.settings.mode == "real" else None),
+            "milestones": _milestones(self),
+            "lockdown": _lockdown(self),
+            "attribution": _attribution(self),
+            "ideas": result.ideas,
+            "universe": getattr(self, "meta", None),
             "trials_total": result.trials.n_trials,
             "generation": result.generations[-1]["generation"] if result.generations else 0,
             "boot_ms": self.boot_ms,
@@ -374,6 +476,63 @@ class Desk:
         }
         payload["resources"]["twitter_reads"] = self.twitter.budget.used_today
         return _finite(payload)
+
+
+def os_github_actions() -> bool:
+    import os
+
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def _milestones(desk: Desk) -> dict:
+    from nexttrade.evaluation.attribution import paper_subset_daily
+    from nexttrade.evaluation.milestones import evaluate_milestones
+
+    assert desk.result is not None
+    sample = paper_subset_daily(desk.result, desk.settings)
+    return evaluate_milestones(sample, desk.result.trials.n_trials, desk.settings.lockdown_min_days)
+
+
+def _lockdown(desk: Desk) -> dict:
+    import numpy as np
+
+    from nexttrade.evaluation.lockdown import book_lockdown, strategy_lockdown
+
+    assert desk.result is not None
+    rows = []
+    for view in desk.result.strategies:
+        report = strategy_lockdown(
+            passed_capital_gates=view.funded,
+            holdout_daily=np.asarray(view.holdout_daily, dtype=float),
+            live_daily=None,
+            n_trials=desk.result.trials.n_trials,
+            dsr_min=desk.settings.dsr_min,
+            min_daily=desk.settings.lockdown_daily_return,
+            min_days=desk.settings.lockdown_min_days,
+        )
+        report["id"] = view.genome.id
+        report["words"] = list(view.genome.words)
+        report["family"] = view.genome.strategy_type
+        if os_github_actions():
+            report["mean_daily"] = None
+            report["deflated_sharpe"] = None
+            report["words"] = []
+            report["withheld"] = True
+        rows.append(report)
+    summary = book_lockdown(rows)
+    if os_github_actions() and summary["triggered"]:
+        summary["strategies"] = [{"id": "withheld", "triggered": True}]
+    return summary
+
+
+def _attribution(desk: Desk) -> dict:
+    from nexttrade.evaluation.attribution import attribute
+
+    assert desk.result is not None
+    payload = attribute(desk.result)
+    if os_github_actions() and _lockdown(desk).get("triggered"):
+        return {"withheld": True}
+    return payload
 
 
 def _family(name: str) -> str:
@@ -481,21 +640,23 @@ def _funded_trades(books: BookPair) -> list[dict]:
 
 
 def _correlation(market) -> dict:
-    close = market.close
-    if close.shape[0] < 48:
-        return {"symbols": market.symbols, "matrix": np.eye(len(market.symbols)).tolist()}
-    step = 24
+    width = min(12, market.close.shape[1])
+    close = market.close[:, :width]
+    symbols = market.symbols[:width]
+    if close.shape[0] < 30:
+        return {"symbols": symbols, "matrix": np.eye(len(symbols)).tolist()}
+    step = 1 if market.hour_index.size > 2 and float(np.median(np.diff(market.hour_index.astype(float)))) > 12 else 24
     sampled = close[step - 1 :: step]
     rets = sampled[1:] / np.maximum(sampled[:-1], 1e-12) - 1.0
     tail = rets[-30:]
-    if tail.shape[0] < 5:
-        return {"symbols": market.symbols, "matrix": np.eye(len(market.symbols)).tolist()}
+    if tail.shape[0] < 5 or width < 2:
+        return {"symbols": symbols, "matrix": np.eye(max(len(symbols), 1)).tolist()}
     corr = np.corrcoef(tail.T)
     corr = np.nan_to_num(corr, nan=0.0)
-    return {"symbols": market.symbols, "matrix": corr.round(2).tolist()}
+    return {"symbols": symbols, "matrix": corr.round(2).tolist()}
 
 
-def _markets(market, bar: int) -> list[dict]:
+def _markets(market, bar: int, limit: int | None = None) -> list[dict]:
     rows = []
     prev = max(0, bar - 24)
     for i, symbol in enumerate(market.symbols):
@@ -516,10 +677,15 @@ def _markets(market, bar: int) -> list[dict]:
                 "name": market.names[i],
                 "class": market.asset_classes[i],
                 "venue": market.venues[i],
-                "reputable": True,
+                "reputable": market.venues[i] not in {"yahoo-composite"},
                 "price": price,
                 "change_24h": change,
                 "regime": regime,
             }
         )
+    if limit is not None and len(rows) > limit:
+        from nexttrade.data.universe_wide import PAPER_SUBSET
+
+        preferred = [row for row in rows if row["symbol"] in set(PAPER_SUBSET)]
+        rows = (preferred or rows)[:limit]
     return rows

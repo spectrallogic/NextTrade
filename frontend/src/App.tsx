@@ -25,7 +25,8 @@ export function App() {
     let stop = false;
     const tick = async () => {
       try {
-        const response = await fetch("/api/snapshot");
+        let response = await fetch("/api/snapshot");
+        if (!response.ok) response = await fetch("./snapshot.json");
         if (!response.ok) throw new Error("snapshot failed");
         const body = (await response.json()) as Snapshot;
         if (!stop && body.ready) setData(body);
@@ -85,6 +86,13 @@ export function App() {
         </div>
       </header>
 
+      {data.lockdown?.triggered && (
+        <div className="lockdown" role="alert">
+          Lockdown. A strategy cleared the gates at a pace above a typical hedge fund.
+          Parameters stay off this screen when the run is public. Do not publish the path.
+        </div>
+      )}
+      <Milestones data={data} />
       <p className="banner">
         {data.warnings[0]} {data.warnings[1]} Stretch touches: {data.benchmark.touch_count} of {data.benchmark.days} days.
         Capital funded: {data.gates.funded_count}.
@@ -141,6 +149,43 @@ export function App() {
         <Trades data={data} />
       </section>
 
+      {data.attribution && (
+        <section className="split">
+          <article className="card">
+            <h2>By asset class</h2>
+            <p className="faint">{data.universe?.survivorship}</p>
+            <table>
+              <tbody>
+                {(data.attribution.by_class || []).map((row) => (
+                  <tr key={row.asset_class}>
+                    <td>{row.asset_class}</td>
+                    <td className="mono">{row.symbols}</td>
+                    <td className="mono">{num(row.contribution, 3)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </article>
+          <article className="card">
+            <h2>By strategy family</h2>
+            <table>
+              <thead><tr><th>Family</th><th>n</th><th>Best OOS</th><th>Best DSR</th><th>Seeds</th></tr></thead>
+              <tbody>
+                {(data.attribution.by_family || []).map((row) => (
+                  <tr key={row.family}>
+                    <td>{row.label}</td>
+                    <td className="mono">{row.n}</td>
+                    <td className="mono">{num(row.best_oos_sharpe)}</td>
+                    <td className="mono">{num(row.best_deflated_sharpe)}</td>
+                    <td className="faint">{row.word_seeds.length ? row.word_seeds.map((pair) => pair.join("×")).join(", ") : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </article>
+        </section>
+      )}
+
       <section className="thirds">
         <Risk data={data} />
         <Correlation data={data} />
@@ -152,6 +197,27 @@ export function App() {
         <span>Boot {Math.round(data.boot_ms)} ms · demo clock {data.demo_time.slice(0, 16).replace("T", " ")} UTC</span>
       </footer>
     </div>
+  );
+}
+
+function Milestones({ data }: { data: Snapshot }) {
+  const board = data.milestones;
+  if (!board) return null;
+  return (
+    <section>
+      <div className="milestones">
+        {board.checkpoints.map((row) => (
+          <div key={row.label} className={cls("milestone", row.hit && "hit")}>
+            <span>{row.checkpoint_1 ? "Checkpoint 1" : row.goal ? "Goal" : "Checkpoint"}</span>
+            <b>{row.hit ? "hit" : row.status === "short_sample" ? "need 60d" : "not hit"} · {row.label}</b>
+          </div>
+        ))}
+      </div>
+      <p className="faint">
+        Paper-subset average {signedPct(board.mean_daily, 3)} over {board.days} out-of-sample days.
+        Max drawdown {signedPct(board.max_drawdown)}. Deflated Sharpe {num(board.deflated_sharpe)}. {board.note}
+      </p>
+    </section>
   );
 }
 
@@ -327,6 +393,7 @@ function Population({ rows, selected, onSelect }: { rows: StrategyRow[]; selecte
             Risk gene stop {signedPct(current.risk.stop_pct, 1)}, gross cap {signedPct(current.risk.gross_cap, 0)}.
             These cannot exceed the desk limits, and the risk budget cannot exceed 1×.
           </div>
+          {current.words && current.words.length > 0 && <div>Word seed: {current.words.join(" × ")}.</div>}
           {current.parents.length > 0 && <div>Parents {current.parents.join(", ")}.</div>}
         </div>
       )}
@@ -338,7 +405,11 @@ function Sentiment({ data }: { data: Snapshot }) {
   return (
     <article className="card">
       <h2>Sentiment · learned credibility</h2>
-      <p className="faint">Posts are synthetic in demo mode. A source only earns signed weight once it beats a coin-flip prior. Social spikes are held for hours, not days.</p>
+      <p className="faint">
+        {data.mode === "real"
+          ? "This real-data run has no historical post tape, so social spikes have nothing to read and credibility stays at the prior."
+          : "Posts are synthetic in demo mode. A source only earns signed weight once it beats a coin-flip prior. Social spikes are held for hours, not days."}
+      </p>
       <ul className="feed">
         {data.sentiment.slice(0, 6).map((item, index) => (
           <li key={`${item.time}-${item.source}-${index}`}>
