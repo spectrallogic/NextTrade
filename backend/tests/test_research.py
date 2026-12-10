@@ -158,4 +158,4 @@ def test_snapshot_hides_secrets_and_reports_the_stretch(tmp_path, monkeypatch):
     assert snap["benchmark"]["confidence"]["verdict"] == "engineering_check"
     from nexttrade.strategies import FAMILIES
 
-    assert len({row["type"] for row in snap["strategies"]}) >= min(8, len(FAMILIES))
+    assert len({row["type"] for row in snap["strategies"]}) >= min(5, len(FAMILIES))

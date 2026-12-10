@@ -10,6 +10,8 @@ const FAMILY: Record<string, string> = {
   pairs: "#c9b79a",
   lead_lag: "#7f9c90",
   cross_section: "#6f8fbf",
+  relative_value: "#8aa38b",
+  ensemble: "#c4b48a",
   context: "#b9a0c9",
   opening_range_breakout: "#d0897c",
   scheduled_event: "#c9a27a",
@@ -222,6 +224,12 @@ function Milestones({ data }: { data: Snapshot }) {
         {data.universe?.intraday_crypto?.note ? ` ${data.universe.intraday_crypto.note}` : ""}
         {data.universe?.intraday_crypto?.mean_daily != null
           ? ` Hourly crypto book average ${signedPct(data.universe.intraday_crypto.mean_daily, 3)} over ${data.universe.intraday_crypto.days} days, funded ${data.universe.intraday_crypto.funded_count}.`
+          : ""}
+        {data.universe?.intraday_equity?.mean_daily != null
+          ? ` Equity hourly book average ${signedPct(data.universe.intraday_equity.mean_daily, 3)} over ${data.universe.intraday_equity.days} days, funded ${data.universe.intraday_equity.funded_count}.`
+          : ""}
+        {data.universe?.intraday_crypto_15m?.mean_daily != null
+          ? ` 15-minute crypto book average ${signedPct(data.universe.intraday_crypto_15m.mean_daily, 3)} over ${data.universe.intraday_crypto_15m.days} days, funded ${data.universe.intraday_crypto_15m.funded_count}.`
           : ""}
       </p>
     </section>
@@ -447,7 +455,9 @@ function Sentiment({ data }: { data: Snapshot }) {
       <h2>Sentiment · learned credibility</h2>
       <p className="faint">
         {data.mode === "real"
-          ? "This real-data run has no historical post tape, so social spikes have nothing to read and credibility stays at the prior."
+          ? data.universe?.news?.headline_count
+            ? `${data.universe.news.headline_count} headlines from ${data.universe.news.sources || "RSS"}, scored with ${data.universe.news.embedding}. A headline is visible only on the next session. Indirect links copy that sign. The event study does not choose it.`
+            : "No headline tape on this run, so the news family stays flat. Social spikes still have no historical post archive."
           : "Posts are synthetic in demo mode. A source only earns signed weight once it beats a coin-flip prior. Social spikes are held for hours, not days."}
       </p>
       <ul className="feed">
@@ -465,7 +475,7 @@ function Sentiment({ data }: { data: Snapshot }) {
       </ul>
       <table>
         <thead>
-          <tr><th>Event study</th><th>n</th><th>1h</th><th>24h</th></tr>
+          <tr><th>Event study</th><th>n</th><th>{data.mode === "real" ? "1d" : "1h"}</th><th>{data.mode === "real" ? "5d" : "5 bars"}</th><th>{data.mode === "real" ? "24d" : "24h"}</th></tr>
         </thead>
         <tbody>
           {data.event_study.slice(0, 5).map((row) => (
@@ -473,6 +483,7 @@ function Sentiment({ data }: { data: Snapshot }) {
               <td>{row.name}</td>
               <td className="mono">{row.n}</td>
               <td className="mono">{signedPct(row.h1, 2)}</td>
+              <td className="mono">{signedPct(row.h5, 2)}</td>
               <td className="mono">{signedPct(row.h24, 2)}</td>
             </tr>
           ))}

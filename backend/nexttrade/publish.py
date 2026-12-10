@@ -27,12 +27,18 @@ def main() -> None:
     milestones = report.get("milestones") or {}
     universe = report.get("universe") or {}
     intra = universe.get("intraday_crypto") or {}
+    equity = universe.get("intraday_equity") or {}
+    minute = universe.get("intraday_crypto_15m") or {}
+    news = universe.get("news") or {}
     print(
         "seed={seed} symbols={symbols} bars={bars} {start}->{end} "
         "research_return={ret:.4%} oos_mean_daily={mean:.4%} oos_days={days} "
         "max_dd={dd:.2%} dsr={dsr:.3f} highest_checkpoint={hit} "
         "funded={funded} lockdown={lock} "
-        "intraday_crypto_mean_daily={intra_mean} intraday_days={intra_days} intraday_funded={intra_funded}".format(
+        "intraday_crypto_mean_daily={intra_mean} intraday_days={intra_days} intraday_funded={intra_funded} "
+        "equity_hourly_mean_daily={eq_mean} equity_hourly_days={eq_days} equity_hourly_funded={eq_funded} "
+        "crypto_15m_mean_daily={m_mean} crypto_15m_days={m_days} crypto_15m_funded={m_funded} "
+        "news_headlines={news_n} news_events={news_events} news_embedding={news_model}".format(
             seed=desk.settings.seed,
             symbols=universe.get("symbols"),
             bars=universe.get("bars"),
@@ -49,6 +55,15 @@ def main() -> None:
             intra_mean=None if intra.get("mean_daily") is None else round(float(intra["mean_daily"]), 6),
             intra_days=intra.get("days"),
             intra_funded=intra.get("funded_count"),
+            eq_mean=None if equity.get("mean_daily") is None else round(float(equity["mean_daily"]), 6),
+            eq_days=equity.get("days"),
+            eq_funded=equity.get("funded_count"),
+            m_mean=None if minute.get("mean_daily") is None else round(float(minute["mean_daily"]), 6),
+            m_days=minute.get("days"),
+            m_funded=minute.get("funded_count"),
+            news_n=news.get("headline_count"),
+            news_events=news.get("event_count"),
+            news_model=news.get("embedding"),
         )
     )
     models = report.get("model_comparison") or {}
@@ -59,7 +74,7 @@ def main() -> None:
         "baseline_oos_mean_daily={bmean} baseline_dd={bdd} baseline_dsr={bdsr} baseline_checkpoint={bhit} "
         "scratch_oos_mean_daily={smean} scratch_dd={sdd} scratch_dsr={sdsr} scratch_checkpoint={shit} "
         "pretrained_oos_mean_daily={pmean} pretrained_dd={pdd} pretrained_dsr={pdsr} pretrained_checkpoint={phit} "
-        "model_used={used} news={news}".format(
+        "model_used={used} minilm_probe={news}".format(
             bmean=None if base.get("oos_mean_daily") is None else round(float(base["oos_mean_daily"]), 6),
             bdd=None if base.get("max_drawdown") is None else round(float(base["max_drawdown"]), 4),
             bdsr=None if base.get("deflated_sharpe") is None else round(float(base["deflated_sharpe"]), 3),

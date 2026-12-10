@@ -96,7 +96,10 @@ class Desk:
         from nexttrade.config import apply_real_window
         from nexttrade.data.history import fetch_intraday_subset, load_real_market
 
+        from nexttrade.data.news import attach_news
+
         market, meta = load_real_market()
+        meta["news"] = attach_news(market)
         self.settings = apply_real_window(self.settings, market.n)
         self.meta = meta
         self.warnings = [
@@ -123,11 +126,13 @@ class Desk:
         self._sync_funded_targets()
         self.intraday = _run_intraday_crypto(self.settings)
         if self.intraday:
-            self.meta["intraday_crypto"] = {
-                key: self.intraday[key]
-                for key in ("days", "mean_daily", "max_drawdown", "deflated_sharpe", "funded_count", "highest_hit", "symbols")
-                if key in self.intraday
-            }
+            self.meta["intraday_crypto"] = _intraday_public(self.intraday)
+        equity_book = _run_intraday_equity(self.settings)
+        if equity_book:
+            self.meta["intraday_equity"] = _intraday_public(equity_book)
+        crypto_15 = _run_intraday_15m(self.settings)
+        if crypto_15:
+            self.meta["intraday_crypto_15m"] = _intraday_public(crypto_15)
         self._write_private()
 
     def _panel(self):
@@ -553,37 +558,53 @@ def os_github_actions() -> bool:
     return os.environ.get("GITHUB_ACTIONS") == "true"
 
 
-def _run_intraday_crypto(settings):
-    """Separate hourly Coinbase book. Same DSR and PBO gates. Not mixed into the daily milestone."""
+def _intraday_public(book: dict) -> dict:
+    keys = ("days", "mean_daily", "max_drawdown", "deflated_sharpe", "funded_count", "highest_hit", "symbols", "bars", "note")
+    return {key: book[key] for key in keys if key in book}
+
+
+def _run_separate_book(settings, market, bars_per_day: int, note: str, paper_only: bool = True):
+    """A second paper book. Same DSR and PBO gates. Not mixed into the daily milestone."""
     from dataclasses import replace
 
-    from nexttrade.data.history import intraday_crypto_market
+    from nexttrade.data.news import attach_news
     from nexttrade.evaluation.attribution import paper_subset_daily
     from nexttrade.evaluation.milestones import evaluate_milestones
 
-    market = intraday_crypto_market()
     if market is None:
-        return {"note": "Coinbase hourly history was not available.", "funded_count": 0}
-    days = market.n // 24
+        return {"note": note, "funded_count": 0}
+    attach_news(market)
+    days = max(1, market.n // max(int(bars_per_day), 1))
     holdout = 30
     burn = 40
     if burn + holdout >= days - 5:
-        return {"days": days, "symbols": market.n_assets, "note": "hourly sample is shorter than the walk-forward window", "funded_count": 0}
+        return {
+            "days": days,
+            "symbols": int(market.n_assets),
+            "bars": int(market.n),
+            "note": note + " Sample is shorter than the walk-forward window.",
+            "funded_count": 0,
+        }
     tuned = replace(
         settings,
         mode="real",
-        bars_per_day=24,
+        bars_per_day=int(bars_per_day),
         history_days=days,
         holdout_days=holdout,
         burn_days=burn,
-        fold_days=10,
+        fold_days=max(5, days // 12),
         min_history_days=30,
         min_oos_days=12,
         min_trades=5,
         population=8,
     )
     result = run_research(market, tuned)
-    sample = paper_subset_daily(result, tuned)
+    if paper_only:
+        sample = paper_subset_daily(result, tuned)
+    else:
+        import numpy as np
+
+        sample = np.asarray(result.daily_returns[tuned.burn_days :], dtype=float)
     board = evaluate_milestones(sample, result.trials.n_trials, settings.lockdown_min_days)
     return {
         "days": int(board["days"]),
@@ -594,8 +615,50 @@ def _run_intraday_crypto(settings):
         "highest_hit": board["highest_hit"],
         "symbols": int(market.n_assets),
         "bars": int(market.n),
-        "note": "Hourly Coinbase panel. Same deflated-Sharpe and PBO gates. Not mixed into the daily milestone.",
+        "note": note,
     }
+
+
+def _run_intraday_crypto(settings):
+    from nexttrade.data.history import intraday_crypto_market
+
+    return _run_separate_book(
+        settings,
+        intraday_crypto_market(),
+        24,
+        "Hourly Coinbase panel. Same deflated-Sharpe and PBO gates. Not mixed into the daily milestone.",
+    )
+
+
+def _run_intraday_equity(settings):
+    from nexttrade.data.history import intraday_equity_market
+
+    market = intraday_equity_market()
+    bars = 7
+    if market is not None and market.n:
+        import numpy as np
+
+        _, counts = np.unique(market.utc_date, return_counts=True)
+        bars = max(1, int(np.median(counts))) if counts.size else 7
+    return _run_separate_book(
+        settings,
+        market,
+        bars,
+        "Hourly Yahoo bars for focus equities and ETFs, about two years. Same gates. Not mixed into the daily milestone.",
+        paper_only=False,
+    )
+
+
+def _run_intraday_15m(settings):
+    from nexttrade.data.history import intraday_crypto_15m
+
+    return _run_separate_book(
+        settings,
+        intraday_crypto_15m(),
+        96,
+        "15-minute Coinbase bars. Same gates. Not mixed into the daily milestone.",
+        paper_only=False,
+    )
 
 
 def _milestones(desk: Desk) -> dict:

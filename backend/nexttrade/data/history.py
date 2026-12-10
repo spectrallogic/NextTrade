@@ -43,7 +43,7 @@ def parse_yahoo_chart(payload: dict) -> dict[str, np.ndarray] | None:
     quote = ((block.get("indicators") or {}).get("quote") or [{}])[0]
     if not stamps:
         return None
-    dates, opens, highs, lows, closes, volumes = [], [], [], [], [], []
+    dates, opens, highs, lows, closes, volumes, raw_stamps = [], [], [], [], [], [], []
     for i, stamp in enumerate(stamps):
         close = _at(quote.get("close"), i)
         if close is None or close <= 0:
@@ -55,10 +55,12 @@ def parse_yahoo_chart(payload: dict) -> dict[str, np.ndarray] | None:
         lows.append(_at(quote.get("low"), i) or close)
         closes.append(close)
         volumes.append(_at(quote.get("volume"), i) or 0.0)
+        raw_stamps.append(int(stamp))
     if not closes:
         return None
     return {
         "date": np.array(dates, dtype=np.int64),
+        "stamp": np.array(raw_stamps, dtype=np.int64),
         "open": np.array(opens, dtype=np.float64),
         "high": np.array(highs, dtype=np.float64),
         "low": np.array(lows, dtype=np.float64),
@@ -302,24 +304,30 @@ def load_real_market(refresh: bool = False, client=None) -> tuple[Market, dict]:
     return market, meta
 
 
-def fetch_coinbase_hourly(product: str, days: int = 180) -> dict[str, np.ndarray] | None:
-    """Paginate Coinbase's public candles. 300 hours per call, no key."""
+def fetch_coinbase_candles(product: str, granularity: int = 3600, days: int = 180) -> dict[str, np.ndarray] | None:
+    """Paginate Coinbase's public candles. 300 rows per call, no key. Cached."""
     from datetime import timedelta
 
     import httpx
 
+    cache = cache_dir() / f"coinbase_{granularity}_{product.replace('-', '_')}.parquet"
+    cached = _read_frame(cache)
+    minimum = 24 * 20 if granularity >= 3600 else 96 * 10
+    if cached is not None and len(cached.get("close", [])) >= minimum:
+        return cached
     end = datetime.now(UTC)
     start = end - timedelta(days=days)
+    step = timedelta(seconds=granularity * 290)
     rows: list[list] = []
     cursor = start
     try:
         with httpx.Client(timeout=20.0, headers={"User-Agent": "NextTradeResearch/0.1"}) as client:
             while cursor < end:
-                chunk_end = min(end, cursor + timedelta(hours=290))
+                chunk_end = min(end, cursor + step)
                 response = client.get(
                     f"https://api.exchange.coinbase.com/products/{product}/candles",
                     params={
-                        "granularity": 3600,
+                        "granularity": granularity,
                         "start": cursor.strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "end": chunk_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
                     },
@@ -333,9 +341,22 @@ def fetch_coinbase_hourly(product: str, days: int = 180) -> dict[str, np.ndarray
                 rows.extend(batch)
                 cursor = chunk_end
     except Exception:
-        return None
-    if len(rows) < 24 * 40:
-        return None
+        return cached
+    if len(rows) < minimum:
+        return cached
+    frame = _coinbase_frame(rows)
+    if frame is None:
+        return cached
+    _write_frame(cache, frame)
+    return frame
+
+
+def fetch_coinbase_hourly(product: str, days: int = 360) -> dict[str, np.ndarray] | None:
+    """Hourly Coinbase candles. Default window is about a year, cached after the first pull."""
+    return fetch_coinbase_candles(product, granularity=3600, days=days)
+
+
+def _coinbase_frame(rows: list[list]) -> dict[str, np.ndarray] | None:
     # Coinbase rows are [time, low, high, open, close, volume], newest first.
     rows.sort(key=lambda item: item[0])
     deduped = []
@@ -416,6 +437,111 @@ def intraday_crypto_market(products: list[tuple[str, str]] | None = None) -> Mar
         funding=np.zeros((n, n_assets)),
         events=[],
     )
+
+
+EQUITY_HOURLY: tuple[tuple[str, str, str], ...] = (
+    ("SPY", "SPY", "etf"),
+    ("QQQ", "QQQ", "etf"),
+    ("NVDA", "NVIDIA", "equity"),
+    ("TSLA", "Tesla", "equity"),
+    ("AMD", "AMD", "equity"),
+    ("SMH", "Semiconductors", "etf"),
+    ("GLD", "Gold ETF", "etf"),
+    ("USO", "Oil ETF", "etf"),
+    ("XLE", "Energy", "etf"),
+)
+
+
+def fetch_yahoo_hourly(symbol: str) -> dict[str, np.ndarray] | None:
+    """Yahoo hourly bars. 730 days is the free window that endpoint actually returns."""
+    cache = cache_dir() / f"hourly730_{symbol.replace('=', '_')}.parquet"
+    cached = _read_frame(cache)
+    if cached is not None and "stamp" in cached and len(cached["close"]) >= 200:
+        return cached
+    frame = fetch_yahoo(symbol, interval="1h", range_="730d")
+    if frame is None or "stamp" not in frame or len(frame["close"]) < 200:
+        return cached
+    _write_frame(cache, frame)
+    return frame
+
+
+def _market_from_stamped(frames: list[tuple[str, str, str, dict]], min_bars: int, venue: str, bucket: int = 3600) -> Market | None:
+    """Inner-join candles on a time bucket so a gap is not filled from the future."""
+    if len(frames) < 2:
+        return None
+    keys = []
+    for _, _, _, frame in frames:
+        stamp = frame.get("stamp", frame.get("time"))
+        keys.append({int(value) // bucket for value in stamp})
+    common = set.intersection(*keys)
+    ordered = sorted(common)
+    if len(ordered) < min_bars:
+        return None
+    index = {stamp: i for i, stamp in enumerate(ordered)}
+    n = len(ordered)
+    n_assets = len(frames)
+    close = np.zeros((n, n_assets))
+    open_ = np.zeros((n, n_assets))
+    high = np.zeros((n, n_assets))
+    low = np.zeros((n, n_assets))
+    volume = np.zeros((n, n_assets))
+    for j, (_, _, _, frame) in enumerate(frames):
+        stamp = frame.get("stamp", frame.get("time"))
+        for k, raw in enumerate(stamp):
+            slot = index.get(int(raw) // bucket)
+            if slot is None:
+                continue
+            close[slot, j] = frame["close"][k]
+            open_[slot, j] = frame["open"][k]
+            high[slot, j] = frame["high"][k]
+            low[slot, j] = frame["low"][k]
+            volume[slot, j] = frame["volume"][k]
+    hour_index = np.array([int(stamp * bucket // 3600) for stamp in ordered], dtype=np.int64)
+    return Market(
+        symbols=[symbol for symbol, _, _, _ in frames],
+        names=[name for _, name, _, _ in frames],
+        asset_classes=[asset_class for _, _, asset_class, _ in frames],
+        venues=[venue] * n_assets,
+        hour_index=hour_index,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=volume,
+        prints=volume,
+        imbalance=np.zeros((n, n_assets)),
+        funding=np.zeros((n, n_assets)),
+        events=[],
+    )
+
+
+def intraday_equity_market() -> Market | None:
+    """Hourly Yahoo bars for the focus equities and ETFs. Not mixed into the daily book."""
+    frames = []
+    for symbol, name, asset_class in EQUITY_HOURLY:
+        frame = fetch_yahoo_hourly(symbol)
+        if frame is not None:
+            frames.append((symbol, name, asset_class, frame))
+    return _market_from_stamped(frames, min_bars=200, venue="yahoo", bucket=3600)
+
+
+def intraday_crypto_15m() -> Market | None:
+    """15-minute Coinbase bars. Same gates as the hourly book when the window is long enough."""
+    books = (
+        ("BTC-USD", "Bitcoin"),
+        ("ETH-USD", "Ethereum"),
+        ("SOL-USD", "Solana"),
+        ("DOGE-USD", "Dogecoin"),
+    )
+    frames = []
+    for product, name in books:
+        frame = fetch_coinbase_candles(product, granularity=900, days=90)
+        if frame is None:
+            continue
+        stamped = dict(frame)
+        stamped["stamp"] = frame["time"]
+        frames.append((product, name, "crypto", stamped))
+    return _market_from_stamped(frames, min_bars=96 * 15, venue="coinbase", bucket=900)
 
 
 def fetch_intraday_subset(symbols: list[str]) -> int:
