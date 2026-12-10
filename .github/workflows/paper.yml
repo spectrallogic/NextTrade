@@ -38,6 +38,7 @@ jobs:
           NEXTTRADE_MODE: real
           NEXTTRADE_MODELS: "0"
           NEXTTRADE_NEWS: "0"
+          NEXTTRADE_GA: "0"
           NEXTTRADE_LIVE_TRADING_ENABLED: "false"
           PYTHONPATH: backend
         run: python -m nexttrade.publish
