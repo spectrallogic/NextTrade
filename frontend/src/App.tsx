@@ -235,6 +235,9 @@ function Milestones({ data }: { data: Snapshot }) {
         {data.universe?.news?.confirmation?.n != null
           ? ` Confirmation fade n=${data.universe.news.confirmation.n}, costed 1-day ${signedPct(data.universe.news.confirmation.costed_fade_1, 3)}, 5-day ${signedPct(data.universe.news.confirmation.fade_mean_5, 3)}, 24-day ${signedPct(data.universe.news.confirmation.fade_mean_24, 3)}.`
           : ""}
+        {data.universe?.fade_holdout?.ran
+          ? ` Held-out H4 costed 24-day ${signedPct(data.universe.fade_holdout.h4?.costed_mean, 3)} (n=${data.universe.fade_holdout.h4?.n_nonoverlapping}, t=${num(data.universe.fade_holdout.h4?.newey_west_t)}), H5 ${signedPct(data.universe.fade_holdout.h5?.costed_mean, 3)}. Sleeve ${data.universe.fade_holdout.sleeve}.`
+          : ""}
       </p>
     </section>
   );

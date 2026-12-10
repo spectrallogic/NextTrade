@@ -36,6 +36,7 @@ def main() -> None:
     equity = universe.get("intraday_equity") or {}
     minute = universe.get("intraday_crypto_15m") or {}
     news = universe.get("news") or {}
+    fade = universe.get("fade_holdout") or {}
     print(
         "seed={seed} symbols={symbols} bars={bars} {start}->{end} "
         "research_return={ret:.4%} oos_mean_daily={mean:.4%} oos_days={days} "
@@ -45,7 +46,10 @@ def main() -> None:
         "equity_hourly_mean_daily={eq_mean} equity_hourly_days={eq_days} equity_hourly_funded={eq_funded} "
         "crypto_15m_mean_daily={m_mean} crypto_15m_days={m_days} crypto_15m_funded={m_funded} "
         "news_headlines={news_n} news_events={news_events} news_embedding={news_model} "
-        "pbo={pbo} fade_n={fade_n} fade_costed_1={fade_1} fade_5={fade_5} fade_24={fade_24}".format(
+        "pbo={pbo} fade_n={fade_n} fade_costed_1={fade_1} fade_5={fade_5} fade_24={fade_24} "
+        "h4_mean={h4_mean} h4_t={h4_t} h4_n={h4_n} h4_pass={h4_pass} "
+        "h5_mean={h5_mean} h5_t={h5_t} h5_n={h5_n} h5_pass={h5_pass} "
+        "h4_dsr={h4_dsr} h4_pbo={h4_pbo} h4_sleeve={h4_sleeve}".format(
             seed=desk.settings.seed,
             symbols=universe.get("symbols"),
             bars=universe.get("bars"),
@@ -76,6 +80,17 @@ def main() -> None:
             fade_1=_round_or_none((news.get("confirmation") or {}).get("costed_fade_1")),
             fade_5=_round_or_none((news.get("confirmation") or {}).get("fade_mean_5")),
             fade_24=_round_or_none((news.get("confirmation") or {}).get("fade_mean_24")),
+            h4_mean=_round_or_none((fade.get("h4") or {}).get("costed_mean")),
+            h4_t=_round_or_none((fade.get("h4") or {}).get("newey_west_t"), 3),
+            h4_n=(fade.get("h4") or {}).get("n_nonoverlapping"),
+            h4_pass=(fade.get("h4") or {}).get("stat_pass"),
+            h5_mean=_round_or_none((fade.get("h5") or {}).get("costed_mean")),
+            h5_t=_round_or_none((fade.get("h5") or {}).get("newey_west_t"), 3),
+            h5_n=(fade.get("h5") or {}).get("n_nonoverlapping"),
+            h5_pass=(fade.get("h5") or {}).get("stat_pass"),
+            h4_dsr=_round_or_none((fade.get("gates") or {}).get("deflated_sharpe"), 3),
+            h4_pbo=_round_or_none((fade.get("gates") or {}).get("pbo"), 3),
+            h4_sleeve=fade.get("sleeve"),
         )
     )
     models = report.get("model_comparison") or {}

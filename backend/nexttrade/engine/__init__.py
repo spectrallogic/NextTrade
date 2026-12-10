@@ -100,6 +100,9 @@ class Desk:
 
         market, meta = load_real_market()
         meta["news"] = attach_news(market)
+        from nexttrade.evaluation.fade_holdout import evaluate_fade_holdout
+
+        meta["fade_holdout"] = evaluate_fade_holdout(market)
         self.settings = apply_real_window(self.settings, market.n)
         self.meta = meta
         self.warnings = [

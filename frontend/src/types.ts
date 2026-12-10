@@ -204,6 +204,16 @@ export type Snapshot = {
     intraday_crypto?: IntradayBook;
     intraday_equity?: IntradayBook;
     intraday_crypto_15m?: IntradayBook;
+    fade_holdout?: {
+      ran?: boolean;
+      sleeve?: string;
+      funded?: boolean;
+      headlines?: number;
+      events?: number;
+      h4?: { n_nonoverlapping?: number; costed_mean?: number | null; newey_west_t?: number | null; stat_pass?: boolean };
+      h5?: { n_nonoverlapping?: number; costed_mean?: number | null; newey_west_t?: number | null; stat_pass?: boolean };
+      gates?: { deflated_sharpe?: number; pbo?: number | null; pre_holdout_sharpe?: number; holdout_sharpe?: number; gates_pass?: boolean };
+    };
     news?: {
       headline_count?: number;
       event_count?: number;
