@@ -106,7 +106,7 @@ export type Snapshot = {
   generations: { generation: number; best_fitness: number; median_fitness: number; born: number; culled: number; live?: boolean }[];
   anomalies: { time: string; symbol: string; kind: string; action: string; detail: string }[];
   sentiment: { time: string; source: string; display: string; credibility: number; text: string; assets: string[]; direction: number; weight: number; demo: boolean; hype: boolean }[];
-  event_study: { source: string; name: string; n: number; h1: number | null; h24: number | null; decays: boolean }[];
+  event_study: { source: string; name: string; n: number; h1: number | null; h5?: number | null; h24: number | null; decays: boolean }[];
   sources: { id: string; name: string; kind: string; credibility: number; trials: number; status: string }[];
   positions_research: { symbol: string; book: string; weight: number; notional: number; price: number; qty: number; source: string }[];
   positions_funded: { symbol: string; book: string; qty: number; avg_price: number; price: number; notional: number; upl: number; source: string }[];
@@ -201,14 +201,26 @@ export type Snapshot = {
     bars?: number;
     survivorship?: string;
     by_class?: Record<string, number>;
-    intraday_crypto?: {
+    intraday_crypto?: IntradayBook;
+    intraday_equity?: IntradayBook;
+    intraday_crypto_15m?: IntradayBook;
+    news?: {
+      headline_count?: number;
+      event_count?: number;
+      embedding?: string;
+      sources?: string;
+      gdelt?: string;
       note?: string;
-      mean_daily?: number | null;
-      days?: number;
-      funded_count?: number;
-      max_drawdown?: number;
-      deflated_sharpe?: number;
-      highest_hit?: string | null;
     };
   } | null;
+};
+
+type IntradayBook = {
+  note?: string;
+  mean_daily?: number | null;
+  days?: number;
+  funded_count?: number;
+  max_drawdown?: number;
+  deflated_sharpe?: number;
+  highest_hit?: string | null;
 };

@@ -29,21 +29,35 @@ FAMILIES: tuple[str, ...] = (
     "pairs",
     "lead_lag",
     "cross_section",
+    "relative_value",
+    "ensemble",
     "context",
     "opening_range_breakout",
     "scheduled_event",
     "funding_carry",
     "grid_dca",
     "social_spike",
+    "news_spike",
 )
 
-CORE_TYPES = ("trend", "mean_reversion", "momentum", "pairs", "lead_lag", "cross_section", "context")
+CORE_TYPES = (
+    "trend",
+    "mean_reversion",
+    "momentum",
+    "pairs",
+    "lead_lag",
+    "cross_section",
+    "relative_value",
+    "ensemble",
+    "context",
+)
 SLEEVE_TYPES = (
     "opening_range_breakout",
     "scheduled_event",
     "funding_carry",
     "grid_dca",
     "social_spike",
+    "news_spike",
 )
 
 FAMILY_LABELS = {
@@ -53,12 +67,15 @@ FAMILY_LABELS = {
     "pairs": "Pairs residual",
     "lead_lag": "Cross-asset lead-lag",
     "cross_section": "Cross-sectional book",
+    "relative_value": "Relative value",
+    "ensemble": "Weak-signal ensemble",
     "context": "Context model",
     "opening_range_breakout": "Opening-range breakout",
     "scheduled_event": "Scheduled macro event",
     "funding_carry": "Funding-rate carry",
     "grid_dca": "Grid / fixed DCA",
     "social_spike": "Social spike (short hold)",
+    "news_spike": "News spike (short hold)",
 }
 
 # (low, high, kind). Highs on risk genes are ceilings; the global config can only tighten them.
@@ -93,6 +110,17 @@ PARAM_SPEC: dict[str, dict[str, tuple]] = {
         "lookback": (21, 252, "int"),
         "top_frac": (0.10, 0.30, "float"),
     },
+    "relative_value": {
+        "lookback": (21, 120, "int"),
+        "entry_z": (1.0, 2.5, "float"),
+    },
+    "ensemble": {
+        "lookback": (10, 63, "int"),
+        "use_momentum": (0, 1, "int"),
+        "use_reversion": (0, 1, "int"),
+        "use_cross_section": (0, 1, "int"),
+        "use_news": (0, 1, "int"),
+    },
     "context": {
         "scale": (0.25, 1.0, "float"),
     },
@@ -117,6 +145,10 @@ PARAM_SPEC: dict[str, dict[str, tuple]] = {
         "threshold": (0.15, 0.8, "float"),
         "hold_bars": (1, 3, "int"),
     },
+    "news_spike": {
+        "threshold": (0.15, 0.8, "float"),
+        "hold_bars": (1, 3, "int"),
+    },
 }
 
 SIZING_SPEC = {
@@ -130,6 +162,7 @@ RISK_SPEC = {
 
 SHORT_HOLD_FAMILIES = {
     "social_spike": 3,
+    "news_spike": 3,
     "scheduled_event": 3,
     "lead_lag": 4,
     "funding_carry": 8,
@@ -559,6 +592,121 @@ def sig_social(close, hours, classes, params, ctx, sizing) -> np.ndarray:
     return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
 
 
+RELATIVE_BASKETS: tuple[tuple[str, str], ...] = (
+    ("GLD", "GC=F"),
+    ("USO", "CL=F"),
+    ("XLE", "CL=F"),
+    ("NVDA", "SMH"),
+    ("NVDA", "AMD"),
+    ("BTC-USD", "ETH-USD"),
+    ("TSLA", "DOGE-USD"),
+)
+
+
+def sig_relative_value(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Dollar-neutral spread between linked names. Long the cheap leg, short the rich leg.
+
+    Gross is capped and the vol scaler never increases size. Missing names are skipped.
+    """
+    lookback = int(params["lookback"])
+    entry = float(params["entry_z"])
+    weights = np.zeros_like(close)
+    index = {symbol: i for i, symbol in enumerate(ctx["symbols"])}
+    slot = float(sizing["name_cap"]) * 0.5
+    for left, right in RELATIVE_BASKETS:
+        if left not in index or right not in index:
+            continue
+        ia, ib = index[left], index[right]
+        ratio = np.log(np.maximum(close[:, ia], 1e-12)) - np.log(np.maximum(close[:, ib], 1e-12))
+        mu = rolling_mean(ratio, lookback)
+        sd = rolling_std(ratio, lookback)
+        z = np.nan_to_num((ratio - mu) / np.maximum(sd, 1e-12), nan=0.0)
+        rich = z >= entry
+        cheap = z <= -entry
+        weights[rich, ia] -= slot
+        weights[rich, ib] += slot
+        weights[cheap, ia] += slot
+        weights[cheap, ib] -= slot
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def _rank_unit(close: np.ndarray, lookback: int) -> np.ndarray:
+    trail = np.zeros_like(close)
+    if close.shape[0] > lookback:
+        trail[lookback:] = close[lookback:] / np.maximum(close[:-lookback], 1e-12) - 1.0
+    order = np.argsort(np.argsort(trail, axis=1), axis=1).astype(float)
+    span = max(close.shape[1] - 1, 1)
+    unit = order / span * 2.0 - 1.0
+    unit[:lookback] = 0.0
+    return unit
+
+
+def sig_ensemble(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Equal-weight blend of weak, causal signals. Inverse-vol shrinks, and never levers.
+
+    The news leg is the sign of the already-lagged sentiment score. Turning every
+    leg off leaves the book flat.
+    """
+    lookback = max(2, int(params["lookback"]))
+    flags = (
+        int(params["use_momentum"]),
+        int(params["use_reversion"]),
+        int(params["use_cross_section"]),
+        int(params["use_news"]),
+    )
+    if sum(flags) == 0:
+        return np.zeros_like(close)
+    pieces = []
+    rets = returns(close)
+    if flags[0]:
+        pieces.append(np.sign(np.nan_to_num(rolling_mean(rets, lookback), nan=0.0)))
+    if flags[1]:
+        mu = rolling_mean(close, lookback)
+        sd = rolling_std(close, lookback)
+        z = np.nan_to_num((close - mu) / np.maximum(sd, 1e-12), nan=0.0)
+        pieces.append(np.clip(-z, -1.0, 1.0))
+    if flags[2]:
+        pieces.append(_rank_unit(close, lookback))
+    if flags[3]:
+        sentiment = np.asarray(ctx.get("sentiment"), dtype=float) if ctx.get("sentiment") is not None else None
+        if sentiment is not None and sentiment.shape == close.shape:
+            pieces.append(np.sign(sentiment))
+    if not pieces:
+        return np.zeros_like(close)
+    blended = sum(pieces) / float(len(pieces))
+    vol = rolling_std(rets, lookback)
+    inv = 1.0 / np.maximum(np.nan_to_num(vol, nan=1.0), 1e-3)
+    center = np.median(inv, axis=1, keepdims=True)
+    shrink = np.clip(inv / np.maximum(center, 1e-8), 0.25, 1.0)
+    shrink[:lookback] = 1.0
+    weights = blended * float(sizing["name_cap"]) * 0.5 * shrink
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_news(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Follow a news spike for 1–3 bars. Hype bars are skipped, not chased.
+
+    The sign is the polarity already stored on the bar. The event-study table
+    is not an input.
+    """
+    del close
+    sentiment = ctx["sentiment"]
+    intensity = ctx["intensity"]
+    hype = ctx.get("hype")
+    if hype is None or np.shape(hype) != np.shape(sentiment):
+        hype = np.zeros_like(sentiment)
+    hold = int(params["hold_bars"])
+    threshold = float(params["threshold"])
+    impulse = np.zeros_like(sentiment)
+    fired = (np.abs(sentiment) >= threshold) & (intensity >= 1.0) & (hype < 1.0)
+    prev = np.zeros_like(fired)
+    prev[1:] = fired[:-1]
+    fresh = fired & ~prev
+    impulse[fresh] = np.sign(sentiment[fresh]) * sizing["name_cap"] * 0.5
+    held = _hold_impulses(impulse, hold)
+    return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
 def sig_context(close, hours, classes, params, ctx, sizing) -> np.ndarray:
     """Trade a causal next-period forecast. Flat when no model was attached."""
     forecast = ctx.get("forecast")
@@ -627,12 +775,15 @@ DISPATCH = {
     "pairs": sig_pairs,
     "lead_lag": sig_lead_lag,
     "cross_section": sig_cross_section,
+    "relative_value": sig_relative_value,
+    "ensemble": sig_ensemble,
     "context": sig_context,
     "opening_range_breakout": sig_opening_range_clean,
     "scheduled_event": sig_scheduled_event,
     "funding_carry": sig_funding,
     "grid_dca": sig_grid_dca,
     "social_spike": sig_social,
+    "news_spike": sig_news,
 }
 
 
@@ -651,6 +802,7 @@ class SignalContext:
     sentiment: np.ndarray
     intensity: np.ndarray
     forecast: np.ndarray | None = None
+    hype: np.ndarray | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -665,6 +817,7 @@ class SignalContext:
             "sentiment": self.sentiment,
             "intensity": self.intensity,
             "forecast": self.forecast,
+            "hype": self.hype,
         }
 
 

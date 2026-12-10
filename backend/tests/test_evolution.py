@@ -12,10 +12,10 @@ def test_seed_covers_every_family_and_logs_each_birth():
     rng = np.random.default_rng(4)
     ids = IdFactory()
     log = TrialLog()
-    pop = initialize(rng, 12, ids, LIMITS, n_assets=8, log=log)
-    assert len(pop) == 12
+    pop = initialize(rng, len(FAMILIES), ids, LIMITS, n_assets=8, log=log)
+    assert len(pop) == len(FAMILIES)
     assert set(FAMILIES) <= {g.strategy_type for g in pop}
-    assert log.n_trials == 12
+    assert log.n_trials == len(FAMILIES)
     assert all(g.sizing["risk_budget"] <= 1.0 for g in pop)
     assert all(g.risk["stop_pct"] <= 0.02 for g in pop)
     assert all(g.risk["gross_cap"] <= 0.80 for g in pop)
@@ -34,7 +34,7 @@ def test_evolution_culls_the_worst_keeps_the_best_and_counts_the_child():
     rng = np.random.default_rng(5)
     ids = IdFactory()
     log = TrialLog()
-    pop = initialize(rng, 12, ids, LIMITS, n_assets=8, log=log)
+    pop = initialize(rng, len(FAMILIES), ids, LIMITS, n_assets=8, log=log)
     assert set(FAMILIES) <= {g.strategy_type for g in pop}
     fitness = {g.id: float(i) for i, g in enumerate(sorted(pop, key=lambda g: g.id))}
     worst = min(pop, key=lambda g: fitness[g.id])
@@ -45,7 +45,7 @@ def test_evolution_culls_the_worst_keeps_the_best_and_counts_the_child():
     assert worst.id not in ids_after
     assert best.id in ids_after
     assert len([g for g in step.population if g.book == "core"]) == len([g for g in pop if g.book == "core"])
-    assert log.n_trials == 12 + len(step.born_ids)
+    assert log.n_trials == len(FAMILIES) + len(step.born_ids)
     assert len({g.strategy_type for g in step.population}) >= 8
     child = next(g for g in step.population if g.parent_ids)
     assert child.generation == 1

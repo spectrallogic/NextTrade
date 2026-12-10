@@ -24,12 +24,15 @@ _PREFIX = {
     "pairs": "PA",
     "lead_lag": "LL",
     "cross_section": "XS",
+    "relative_value": "RV",
+    "ensemble": "EN",
     "context": "CX",
     "opening_range_breakout": "ORB",
     "scheduled_event": "SEV",
     "funding_carry": "FC",
     "grid_dca": "GD",
     "social_spike": "SOC",
+    "news_spike": "NW",
 }
 
 

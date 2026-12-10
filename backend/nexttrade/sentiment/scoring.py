@@ -138,7 +138,7 @@ def build_sentiment(
             learned_hype = source is not None and source.trials >= 8 and cred < 0.48
             if is_hype or learned_hype:
                 hype[t, asset] += 1.0
-    study = event_study(events, close, working, horizons=(1, 24))
+    study = event_study(events, close, working, horizons=(1, 5, 24))
     return SentimentState(np.tanh(score), intensity, hype, working, study)
 
 

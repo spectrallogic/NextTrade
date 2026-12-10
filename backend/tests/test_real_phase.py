@@ -265,6 +265,126 @@ def test_context_signal_is_flat_without_a_forecast():
     assert np.all(signal == 0)
 
 
+def test_headline_is_visible_only_on_a_later_session():
+    from datetime import datetime, timezone
+
+    from nexttrade.data.news import expand_symbols, first_visible_index, lexicon_polarity, parse_gdelt_payload, parse_rss
+
+    dates = np.array([20261201, 20261202, 20261203])
+    assert first_visible_index(datetime(2026, 12, 2, 15, tzinfo=timezone.utc), dates) == 2
+    assert first_visible_index(datetime(2026, 12, 3, 1, tzinfo=timezone.utc), dates) is None
+    rows = parse_gdelt_payload(
+        {"articles": [{"title": "Elon Musk cheers dogecoin", "seendate": "20261202T150000Z", "url": "http://x"}]},
+        ("DOGE-USD", "TSLA"),
+    )
+    linked = expand_symbols(rows[0]["title"], rows[0]["symbols"])
+    assert "TSLA" in linked and "DOGE-USD" in linked
+    xml = """<?xml version="1.0"?><rss><channel><item>
+      <title>Nvidia shares plunge after a downgrade</title>
+      <pubDate>Tue, 01 Dec 2026 15:00:00 GMT</pubDate>
+      <link>http://example.test/nvda</link>
+      </item></channel></rss>"""
+    rss = parse_rss(xml, ("NVDA", "AMD"), "yahoo_rss")
+    assert rss[0]["source"] == "yahoo_rss"
+    assert "AMD" in expand_symbols(rss[0]["title"], rss[0]["symbols"])
+    tone, _hype = lexicon_polarity(rss[0]["title"])
+    assert tone < 0
+
+
+def test_relative_value_spreads_and_ensemble_can_be_flat():
+    from nexttrade.strategies import SignalContext, compute_signal
+
+    n = 80
+    close = np.column_stack([np.linspace(100, 180, n), np.full(n, 100.0)])
+    hours = np.full(n, 15)
+    dates = np.arange(n) + 20200101
+    ctx = SignalContext(
+        symbols=["GLD", "GC=F"],
+        high=close,
+        low=close,
+        hour_utc=hours,
+        ny_hour=hours,
+        ny_date=dates,
+        utc_date=dates,
+        funding=np.zeros_like(close),
+        sentiment=np.zeros_like(close),
+        intensity=np.zeros_like(close),
+    )
+    limits = {"max_position_pct": 0.1, "max_gross_pct": 0.8, "stop_loss_pct": 0.03}
+    spread = compute_signal(
+        "relative_value",
+        {"lookback": 21, "entry_z": 1.0},
+        {"risk_budget": 1.0, "name_cap": 0.1},
+        {"stop_pct": 0.02, "gross_cap": 0.8},
+        close,
+        hours,
+        ["etf", "commodity"],
+        ctx,
+        limits,
+    )
+    assert spread[-1, 0] < 0
+    assert spread[-1, 1] > 0
+    assert np.abs(spread).sum(axis=1).max() <= 0.8 + 1e-9
+    flat = compute_signal(
+        "ensemble",
+        {"lookback": 10, "use_momentum": 0, "use_reversion": 0, "use_cross_section": 0, "use_news": 0},
+        {"risk_budget": 1.0, "name_cap": 0.1},
+        {"stop_pct": 0.02, "gross_cap": 0.8},
+        close,
+        hours,
+        ["etf", "commodity"],
+        ctx,
+        limits,
+    )
+    assert np.all(flat == 0)
+
+
+def test_news_spike_does_not_chase_hype():
+    from nexttrade.strategies import SignalContext, compute_signal
+
+    n = 8
+    close = np.full((n, 1), 100.0)
+    hours = np.full(n, 16)
+    dates = np.arange(n) + 20200101
+    sentiment = np.zeros((n, 1))
+    sentiment[4, 0] = 0.9
+    intensity = np.ones((n, 1))
+    hype = np.zeros((n, 1))
+    hype[4, 0] = 2.0
+    ctx = SignalContext(
+        symbols=["NVDA"],
+        high=close,
+        low=close,
+        hour_utc=hours,
+        ny_hour=hours,
+        ny_date=dates,
+        utc_date=dates,
+        funding=np.zeros_like(close),
+        sentiment=sentiment,
+        intensity=intensity,
+        hype=hype,
+    )
+    signal = compute_signal(
+        "news_spike",
+        {"threshold": 0.2, "hold_bars": 2},
+        {"risk_budget": 1.0, "name_cap": 0.1},
+        {"stop_pct": 0.02, "gross_cap": 0.8},
+        close,
+        hours,
+        ["equity"],
+        ctx,
+        {"max_position_pct": 0.1, "max_gross_pct": 0.8, "stop_loss_pct": 0.03},
+    )
+    assert np.all(signal == 0)
+
+
+def test_gates_are_unchanged():
+    settings = Settings()
+    assert settings.dsr_min == 0.95
+    assert settings.pbo_max == 0.20
+    assert settings.max_gross_pct <= 1.0
+
+
 def test_private_output_is_gitignored():
     from pathlib import Path
 

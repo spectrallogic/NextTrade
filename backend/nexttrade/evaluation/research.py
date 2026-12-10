@@ -105,7 +105,7 @@ def global_limits(settings: Settings) -> dict:
     }
 
 
-def _context(market: Market, score: np.ndarray, intensity: np.ndarray, end: int | None = None) -> SignalContext:
+def _context(market: Market, score: np.ndarray, intensity: np.ndarray, end: int | None = None, hype: np.ndarray | None = None) -> SignalContext:
     stop = market.n if end is None else end
     return SignalContext(
         symbols=market.symbols,
@@ -119,11 +119,12 @@ def _context(market: Market, score: np.ndarray, intensity: np.ndarray, end: int 
         sentiment=score[:stop],
         intensity=intensity[:stop],
         forecast=None if market.forecast is None else market.forecast[:stop],
+        hype=None if hype is None else hype[:stop],
     )
 
 
-def _signal(genome: Genome, market: Market, sentiment_score, intensity, end: int, settings: Settings) -> np.ndarray:
-    ctx = _context(market, sentiment_score, intensity, end)
+def _signal(genome: Genome, market: Market, sentiment_score, intensity, end: int, settings: Settings, hype: np.ndarray | None = None) -> np.ndarray:
+    ctx = _context(market, sentiment_score, intensity, end, hype)
     signal = compute_signal(
         genome.strategy_type,
         genome.params,
@@ -275,7 +276,16 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
         costs = liquidity_scaled_costs(market.close, market.volume, market.asset_classes)
     else:
         costs = base_costs
-    sentiment = build_sentiment(market.events, default_sources(), market.close, lookback=3, horizon=1)
+    from nexttrade.sentiment.scoring import Source
+
+    sources = default_sources()
+    if any(event.source in {"gdelt", "yahoo_rss", "coindesk"} for event in market.events):
+        sources = sources + [
+            Source("gdelt", "GDELT", "news", hits=6, trials=10),
+            Source("yahoo_rss", "Yahoo headlines", "news", hits=6, trials=10),
+            Source("coindesk", "CoinDesk", "news", hits=6, trials=10),
+        ]
+    sentiment = build_sentiment(market.events, sources, market.close, lookback=3, horizon=1)
     multiplier, hits = detect(
         market.symbols,
         market.asset_classes,
@@ -443,7 +453,7 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
 def _score_population(population, market, sentiment, multiplier, costs, end, settings, n_trials):
     rows = []
     for genome in population:
-        signal = _signal(genome, market, sentiment.score, sentiment.intensity, end, settings)
+        signal = _signal(genome, market, sentiment.score, sentiment.intensity, end, settings, sentiment.hype)
         signal = signal * multiplier[:end]
         metrics = _metrics_from_signal(signal, market.close[:end], costs, settings, n_trials)
         fitness, eligible = _fitness(metrics, settings)
@@ -460,7 +470,7 @@ def _write_weights(population, alloc, market, sentiment, multiplier, core_w, sle
         weight = alloc.get(genome.id, 0.0)
         if weight <= 0:
             continue
-        signal = _signal(genome, market, sentiment.score, sentiment.intensity, end, settings)
+        signal = _signal(genome, market, sentiment.score, sentiment.intensity, end, settings, sentiment.hype)
         block = signal[start:end] * multiplier[start:end] * weight
         if genome.book == "core":
             core_w[start:end] += block
@@ -473,7 +483,7 @@ def _write_weights(population, alloc, market, sentiment, multiplier, core_w, sle
 def _holdout_detail(genome, market, sentiment, multiplier, costs, holdout_start, settings) -> dict | None:
     if holdout_start >= market.n - settings.bars_per_day:
         return None
-    signal = _signal(genome, market, sentiment.score, sentiment.intensity, market.n, settings)
+    signal = _signal(genome, market, sentiment.score, sentiment.intensity, market.n, settings, sentiment.hype)
     signal = signal * multiplier
     rets = portfolio_returns(signal, market.close, costs)
     daily = aggregate_bars(rets[holdout_start:], settings.bars_per_day)
@@ -498,7 +508,7 @@ def _pbo(seen, population, market, sentiment, multiplier, costs, holdout_start, 
             seen_ids.add(genome.id)
     columns = []
     for genome in chosen:
-        signal = _signal(genome, market, sentiment.score, sentiment.intensity, holdout_start, settings)
+        signal = _signal(genome, market, sentiment.score, sentiment.intensity, holdout_start, settings, sentiment.hype)
         signal = signal * multiplier[:holdout_start]
         daily = aggregate_bars(portfolio_returns(signal, market.close[:holdout_start], costs), settings.bars_per_day)
         columns.append(daily)
