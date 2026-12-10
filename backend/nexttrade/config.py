@@ -89,6 +89,11 @@ class Settings:
     # Research walk-forward uses fold_days. The live demo evolves faster so the
     # population is visibly alive; the equity curve itself is not rebuilt on that cadence.
     demo_evolve_every_bars: int = 12
+    stagnation_generations: int = 3
+    # Average daily return that, with the other lockdown gates, is treated as
+    # better than a typical hedge-fund pace. 0.1% per trading day, net of costs.
+    lockdown_daily_return: float = 0.001
+    lockdown_min_days: int = 60
 
     def power(self) -> int:
         return resolve_power(self.power_level, self.initial_equity)
@@ -102,6 +107,33 @@ class Settings:
         if self.history_days is not None:
             return int(self.history_days)
         return int(POWER_TABLE[self.power()]["history_days"])
+
+
+def apply_real_window(settings: Settings, n_bars: int) -> Settings:
+    """Daily-bar window sized to the panel. Population stays small so the broad book is cheap."""
+    from dataclasses import replace
+
+    holdout = min(126, max(40, n_bars // 10))
+    burn = min(252, max(60, n_bars // 5))
+    while burn + holdout >= n_bars - 21 and burn > 30:
+        burn -= 10
+        holdout = max(21, holdout - 5)
+    fold = max(21, (n_bars - burn - holdout) // 8)
+    population = settings.population if settings.population is not None else 12
+    return replace(
+        settings,
+        mode="real",
+        bars_per_day=1,
+        history_days=n_bars,
+        holdout_days=holdout,
+        burn_days=burn,
+        fold_days=int(fold),
+        min_history_days=min(120, max(20, burn // 2)),
+        min_oos_days=min(40, max(10, max(burn // 6, 8))),
+        min_trades=5,
+        population=population,
+        demo_evolve_every_bars=10**9,
+    )
 
 
 def load_settings() -> Settings:

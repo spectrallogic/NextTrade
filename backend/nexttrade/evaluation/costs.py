@@ -26,7 +26,9 @@ COSTS: dict[str, Cost] = {
 
 
 def cost_for(asset_class: str) -> Cost:
-    return COSTS[asset_class]
+    # ETFs and spot FX use the equity schedule. They are not a license to lever.
+    key = {"etf": "equity", "fx": "equity"}.get(asset_class, asset_class)
+    return COSTS[key]
 
 
 def cost_vector(asset_classes: list[str]) -> list[float]:

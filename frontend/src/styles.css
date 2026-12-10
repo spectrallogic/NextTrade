@@ -87,6 +87,28 @@ button { cursor: pointer; }
   font-size: 13px;
   line-height: 1.45;
 }
+.lockdown {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--gold);
+  background: rgba(215, 164, 65, 0.12);
+  color: var(--gold);
+  font-family: var(--serif);
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+.milestones { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
+.milestone {
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  border-radius: 4px;
+  padding: 8px 10px;
+  min-width: 108px;
+}
+.milestone b { display: block; font-family: var(--mono); font-size: 12px; font-weight: 500; }
+.milestone span { color: var(--faint); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; }
+.milestone.hit { border-color: rgba(156, 186, 164, 0.7); }
+.milestone.hit b { color: var(--up); }
 
 .markets { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; margin-bottom: 14px; }
 .mkt {

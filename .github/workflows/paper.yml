@@ -1,0 +1,41 @@
+name: paper
+
+# Weekday paper research. No secrets. Does not commit results.
+# Public logs stay redacted. See docs/ALWAYS_ON.md before making the repo private:
+# private repos have a limited Actions-minute allowance, so keep this daily.
+
+on:
+  schedule:
+    - cron: "40 2 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexttrade-paper
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: data/cache
+          key: market-cache-${{ github.run_id }}
+          restore-keys: |
+            market-cache-
+      - name: Install
+        run: python -m pip install -r backend/requirements.txt
+      - name: Paper research
+        env:
+          NEXTTRADE_MODE: real
+          NEXTTRADE_LIVE_TRADING_ENABLED: "false"
+          PYTHONPATH: backend
+        run: python -m nexttrade.publish

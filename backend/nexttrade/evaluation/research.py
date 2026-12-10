@@ -36,6 +36,7 @@ from nexttrade.evaluation.metrics import (
     win_rate,
 )
 from nexttrade.evolution import EvolutionStep, Genome, IdFactory, TrialLog, evolve, initialize
+from nexttrade.ideation import ideate
 from nexttrade.features.indicators import cap_gross
 from nexttrade.risk import apply_daily_skim
 from nexttrade.sentiment.scoring import build_sentiment, default_sources
@@ -65,6 +66,9 @@ class StrategyView:
     allocation_research: float
     funded: bool
     reasons: list[str]
+    holdout_mean: float | None = None
+    holdout_days: int = 0
+    holdout_daily: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -90,6 +94,7 @@ class ResearchResult:
     daily_returns: np.ndarray
     funded_count: int
     population_reasons: list[str]
+    ideas: list[dict] = field(default_factory=list)
 
 
 def global_limits(settings: Settings) -> dict:
@@ -118,7 +123,7 @@ def _context(market: Market, score: np.ndarray, intensity: np.ndarray, end: int 
 
 def _signal(genome: Genome, market: Market, sentiment_score, intensity, end: int, settings: Settings) -> np.ndarray:
     ctx = _context(market, sentiment_score, intensity, end)
-    return compute_signal(
+    signal = compute_signal(
         genome.strategy_type,
         genome.params,
         genome.sizing,
@@ -129,6 +134,9 @@ def _signal(genome: Genome, market: Market, sentiment_score, intensity, end: int
         ctx,
         global_limits(settings),
     )
+    if market.tradable is not None:
+        signal = signal * market.tradable[:end]
+    return signal
 
 
 def _metrics_from_signal(signal: np.ndarray, close: np.ndarray, costs: np.ndarray, settings: Settings, n_trials: int) -> dict:
@@ -291,8 +299,11 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
     core_w = np.zeros_like(market.close)
     sleeve_w = np.zeros_like(market.close)
     generations: list[dict] = []
+    idea_rows: list[dict] = []
     generation = 0
     t = burn
+    best_seen = -1e9
+    stagnant = 0
     while t < holdout_start:
         scored = _score_population(population, market, sentiment, multiplier, costs, t, settings, trials.n_trials)
         alloc = _allocate(population, {g.id: (s["fitness"], s["eligible"]) for g, s in scored}, settings)
@@ -313,8 +324,25 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
         t = t1
         if t < holdout_start:
             fitness = {g.id: s["fitness"] for g, s in scored}
+            if best <= best_seen + 1e-4:
+                stagnant += 1
+            else:
+                stagnant = 0
+                best_seen = best
+            ideas = None
+            families_now = {g.strategy_type for g in population}
+            if stagnant >= settings.stagnation_generations or len(families_now) < 4:
+                slots = max(4, len(population) // 3)
+                ideas, words = ideate(
+                    rng, generation + 1, ids, limits, market.n_assets, settings, trials, t, slots
+                )
+                generations[-1]["words"] = words
+                generations[-1]["ideation"] = True
+                stagnant = 0
+                for idea in ideas:
+                    idea_rows.append({"id": idea.id, "words": list(idea.words), "family": idea.strategy_type})
             step: EvolutionStep = evolve(
-                rng, population, fitness, generation + 1, ids, limits, market.n_assets, trials, bar=t
+                rng, population, fitness, generation + 1, ids, limits, market.n_assets, trials, bar=t, ideas=ideas
             )
             population = step.population
             known = {genome.id for genome in seen}
@@ -348,7 +376,8 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
         population_reasons.append(f"Selection PBO is {pbo:.2f}, above the {settings.pbo_max:.2f} gate.")
     for genome, _ignored in final_rows:
         row = final_map[genome.id]
-        holdout_sharpe = _holdout_sharpe(genome, market, sentiment, multiplier, costs, holdout_start, settings)
+        holdout = _holdout_detail(genome, market, sentiment, multiplier, costs, holdout_start, settings)
+        holdout_sharpe = None if holdout is None else holdout["sharpe"]
         reasons = _reasons(row, holdout_sharpe, pbo, settings)
         is_funded = len(reasons) == 0
         if is_funded:
@@ -372,6 +401,9 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
                 allocation_research=alloc.get(genome.id, 0.0),
                 funded=is_funded,
                 reasons=reasons,
+                holdout_mean=None if holdout is None else holdout["mean"],
+                holdout_days=0 if holdout is None else holdout["days"],
+                holdout_daily=[] if holdout is None else holdout["daily"],
             )
         )
     curve, daily_returns = _curve(market, total, settings.initial_equity, holdout_start, settings.target_daily_return, bpd)
@@ -399,6 +431,7 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
         daily_returns=daily_returns,
         funded_count=funded,
         population_reasons=population_reasons,
+        ideas=idea_rows,
     )
 
 
@@ -432,18 +465,21 @@ def _write_weights(population, alloc, market, sentiment, multiplier, core_w, sle
     _cap_slice(sleeve_w, start, end, 1.0)
 
 
-def _holdout_sharpe(genome, market, sentiment, multiplier, costs, holdout_start, settings) -> float | None:
+def _holdout_detail(genome, market, sentiment, multiplier, costs, holdout_start, settings) -> dict | None:
     if holdout_start >= market.n - settings.bars_per_day:
         return None
     signal = _signal(genome, market, sentiment.score, sentiment.intensity, market.n, settings)
     signal = signal * multiplier
-    # Zero the selection window so the reported Sharpe is the holdout path only.
-    held = signal.copy()
-    rets = portfolio_returns(held, market.close, costs)
+    rets = portfolio_returns(signal, market.close, costs)
     daily = aggregate_bars(rets[holdout_start:], settings.bars_per_day)
     if daily.size < 3:
         return None
-    return sharpe(daily)
+    return {
+        "sharpe": sharpe(daily),
+        "mean": float(np.mean(daily)),
+        "days": int(daily.size),
+        "daily": [float(value) for value in daily],
+    }
 
 
 def _pbo(seen, population, market, sentiment, multiplier, costs, holdout_start, settings) -> float | None:

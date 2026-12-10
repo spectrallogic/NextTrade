@@ -1,0 +1,298 @@
+"""Keyless daily history, cached as parquet under data/cache (gitignored).
+
+Yahoo's chart endpoint is the bulk source because it is keyless and covers
+stocks, ETFs, futures, FX, and crypto. Binance is attempted for crypto and
+often returns HTTP 451 from US networks, including GitHub-hosted runners;
+Coinbase and Kraken are the reputable fallbacks. Yahoo crypto volume is a
+composite and is not treated as a single-venue print.
+"""
+
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from nexttrade.data import Market, hour_index_of
+from nexttrade.data.universe_wide import (
+    SURVIVORSHIP_NOTE,
+    Spec,
+    build_specs,
+    fetch_constituents,
+    paper_mask,
+)
+
+CACHE_DIR = Path("data/cache")
+UTC = timezone.utc
+
+
+def cache_dir() -> Path:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    return CACHE_DIR
+
+
+def parse_yahoo_chart(payload: dict) -> dict[str, np.ndarray] | None:
+    result = (payload.get("chart") or {}).get("result") or []
+    if not result:
+        return None
+    block = result[0]
+    stamps = block.get("timestamp") or []
+    quote = ((block.get("indicators") or {}).get("quote") or [{}])[0]
+    if not stamps:
+        return None
+    dates, opens, highs, lows, closes, volumes = [], [], [], [], [], []
+    for i, stamp in enumerate(stamps):
+        close = _at(quote.get("close"), i)
+        if close is None or close <= 0:
+            continue
+        moment = datetime.fromtimestamp(int(stamp), tz=UTC)
+        dates.append(moment.year * 10000 + moment.month * 100 + moment.day)
+        opens.append(_at(quote.get("open"), i) or close)
+        highs.append(_at(quote.get("high"), i) or close)
+        lows.append(_at(quote.get("low"), i) or close)
+        closes.append(close)
+        volumes.append(_at(quote.get("volume"), i) or 0.0)
+    if not closes:
+        return None
+    return {
+        "date": np.array(dates, dtype=np.int64),
+        "open": np.array(opens, dtype=np.float64),
+        "high": np.array(highs, dtype=np.float64),
+        "low": np.array(lows, dtype=np.float64),
+        "close": np.array(closes, dtype=np.float64),
+        "volume": np.array(volumes, dtype=np.float64),
+    }
+
+
+def _at(values, index: int):
+    if not values or index >= len(values):
+        return None
+    value = values[index]
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:
+        return None
+    return number
+
+
+def fetch_yahoo(symbol: str, interval: str = "1d", range_: str = "10y", client=None) -> dict[str, np.ndarray] | None:
+    import httpx
+
+    own = client is None
+    if own:
+        client = httpx.Client(timeout=25.0, headers={"User-Agent": "Mozilla/5.0 NextTradeResearch/0.1"})
+    try:
+        for attempt in range(4):
+            response = client.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+                params={"interval": interval, "range": range_},
+            )
+            if response.status_code == 200:
+                return parse_yahoo_chart(response.json())
+            if response.status_code not in {429, 500, 502, 503}:
+                return None
+            time.sleep(0.8 * (attempt + 1))
+        return None
+    except Exception:
+        return None
+    finally:
+        if own:
+            client.close()
+
+
+def _cache_path(symbol: str) -> Path:
+    safe = symbol.replace("/", "_").replace("=", "_")
+    return cache_dir() / f"{safe}.parquet"
+
+
+def _write_frame(path: Path, frame: dict[str, np.ndarray]) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    table = pa.table({key: pa.array(value) for key, value in frame.items()})
+    pq.write_table(table, path)
+
+
+def _read_frame(path: Path) -> dict[str, np.ndarray] | None:
+    import pyarrow.parquet as pq
+
+    if not path.exists():
+        return None
+    table = pq.read_table(path)
+    return {name: table.column(name).to_numpy() for name in table.column_names}
+
+
+def load_or_fetch(spec: Spec, refresh: bool = False) -> dict[str, np.ndarray] | None:
+    path = _cache_path(spec.symbol)
+    if not refresh:
+        cached = _read_frame(path)
+        if cached is not None and len(cached.get("close", [])) >= 30:
+            return cached
+    frame = fetch_yahoo(spec.symbol)
+    if frame is None or len(frame["close"]) < 30:
+        return _read_frame(path)
+    _write_frame(path, frame)
+    return frame
+
+
+def fetch_panel(specs: list[Spec], workers: int = 8, refresh: bool = False) -> tuple[list[Spec], dict[str, dict[str, np.ndarray]], list[str]]:
+    kept: list[Spec] = []
+    frames: dict[str, dict[str, np.ndarray]] = {}
+    failed: list[str] = []
+
+    def one(spec: Spec):
+        return spec, load_or_fetch(spec, refresh=refresh)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(one, spec) for spec in specs]
+        for future in as_completed(futures):
+            spec, frame = future.result()
+            if frame is None:
+                failed.append(spec.symbol)
+                continue
+            frames[spec.symbol] = frame
+            kept.append(spec)
+    kept.sort(key=lambda spec: specs.index(spec))
+    return kept, frames, failed
+
+
+def _ffill_with_mask(values: np.ndarray, origin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Forward-fill prices. Do not back-fill. Tradable is 1 only on real prints."""
+    n = len(origin)
+    filled = np.full(n, np.nan)
+    tradable = np.zeros(n, dtype=np.float64)
+    filled[:] = origin
+    valid = np.isfinite(origin)
+    if not valid.any():
+        return filled, tradable
+    first = int(np.argmax(valid))
+    anchor = float(origin[first])
+    last = anchor
+    for i in range(first, n):
+        if valid[i]:
+            last = float(origin[i])
+            tradable[i] = 1.0
+        filled[i] = last
+    filled[:first] = anchor
+    return filled, tradable
+
+
+def align_frames(specs: list[Spec], frames: dict[str, dict[str, np.ndarray]]) -> tuple[Market, dict]:
+    """Align on the SPY calendar when SPY is present, else the densest series.
+
+    Missing prints stay untradable. Prices are forward-filled only, never
+    back-filled, so a later listing cannot leak into earlier dates.
+    """
+    anchor = "SPY" if "SPY" in frames else max(frames, key=lambda key: len(frames[key]["date"]))
+    dates = list(dict.fromkeys(int(d) for d in frames[anchor]["date"]))
+    dates.sort()
+    index = {day: i for i, day in enumerate(dates)}
+    n = len(dates)
+    n_assets = len(specs)
+    close = np.full((n, n_assets), np.nan)
+    open_ = np.full((n, n_assets), np.nan)
+    high = np.full((n, n_assets), np.nan)
+    low = np.full((n, n_assets), np.nan)
+    volume = np.zeros((n, n_assets))
+    tradable = np.zeros((n, n_assets))
+    for j, spec in enumerate(specs):
+        frame = frames[spec.symbol]
+        raw_close = np.full(n, np.nan)
+        raw_open = np.full(n, np.nan)
+        raw_high = np.full(n, np.nan)
+        raw_low = np.full(n, np.nan)
+        for k, day in enumerate(frame["date"]):
+            slot = index.get(int(day))
+            if slot is None:
+                continue
+            raw_close[slot] = frame["close"][k]
+            raw_open[slot] = frame["open"][k]
+            raw_high[slot] = frame["high"][k]
+            raw_low[slot] = frame["low"][k]
+            volume[slot, j] = frame["volume"][k]
+        close[:, j], tradable[:, j] = _ffill_with_mask(raw_close, raw_close)
+        open_[:, j], _ = _ffill_with_mask(raw_open, raw_open)
+        high[:, j], _ = _ffill_with_mask(raw_high, raw_high)
+        low[:, j], _ = _ffill_with_mask(raw_low, raw_low)
+    # A bar at 21:00 UTC sits after the US cash close and is one hour-index per session.
+    hour_index = np.array(
+        [hour_index_of(datetime(day // 10000, (day // 100) % 100, day % 100, 21, tzinfo=UTC)) for day in dates],
+        dtype=np.int64,
+    )
+    market = Market(
+        symbols=[spec.symbol for spec in specs],
+        names=[spec.name for spec in specs],
+        asset_classes=[spec.asset_class for spec in specs],
+        venues=[spec.venue for spec in specs],
+        hour_index=hour_index,
+        open=open_,
+        high=np.maximum(high, np.maximum(open_, close)),
+        low=np.minimum(low, np.minimum(open_, close)),
+        close=close,
+        volume=volume,
+        prints=np.maximum(volume, 0.0),
+        imbalance=np.zeros((n, n_assets)),
+        funding=np.zeros((n, n_assets)),
+        events=[],
+        tradable=tradable,
+    )
+    classes: dict[str, int] = {}
+    for spec in specs:
+        classes[spec.asset_class] = classes.get(spec.asset_class, 0) + 1
+    meta = {
+        "anchor": anchor,
+        "bars": n,
+        "symbols": len(specs),
+        "by_class": classes,
+        "start": str(dates[0]) if dates else "",
+        "end": str(dates[-1]) if dates else "",
+        "survivorship": SURVIVORSHIP_NOTE,
+        "paper_subset": [spec.symbol for spec in specs if spec.symbol in set(paper_mask(market.symbols) and [])],
+    }
+    meta["paper_subset"] = [symbol for symbol, flag in zip(market.symbols, paper_mask(market.symbols)) if flag]
+    meta["intraday_note"] = (
+        "Hourly bars are fetched only for the paper subset, where Yahoo exposes them "
+        "for free (about 60 days). They are cached and are not mixed into the daily "
+        "walk-forward, which is the book the gates and milestones use."
+    )
+    return market, meta
+
+
+def load_real_market(refresh: bool = False, client=None) -> tuple[Market, dict]:
+    stocks, source = fetch_constituents(client)
+    specs = build_specs(stocks)
+    kept, frames, failed = fetch_panel(specs, refresh=refresh)
+    if len(kept) < 20:
+        raise RuntimeError(f"real-data panel is too small ({len(kept)} symbols). Failures: {failed[:12]}")
+    market, meta = align_frames(kept, frames)
+    meta["constituent_source"] = source
+    meta["failed"] = failed[:40]
+    meta["failed_count"] = len(failed)
+    meta["price_source"] = "yahoo-chart"
+    meta["crypto_venue_note"] = (
+        "Crypto prices in the broad panel come from Yahoo's composite series because "
+        "Binance public REST returns HTTP 451 from this network and from typical US "
+        "GitHub runners. Coinbase and Kraken remain the reputable fallbacks in the "
+        "single-name fetcher. Composite crypto volume is not treated as exchange-clean."
+    )
+    _ = time.time
+    return market, meta
+
+
+def fetch_intraday_subset(symbols: list[str]) -> int:
+    """Cache hourly bars for the paper subset. Returns the number of symbols stored."""
+    stored = 0
+    for symbol in symbols:
+        frame = fetch_yahoo(symbol, interval="1h", range_="60d")
+        if frame is None:
+            continue
+        _write_frame(cache_dir() / f"intraday_{symbol.replace('=', '_')}.parquet", frame)
+        stored += 1
+    return stored

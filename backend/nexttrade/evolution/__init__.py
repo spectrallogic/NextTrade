@@ -41,6 +41,7 @@ class Genome:
     risk: dict
     generation: int
     parent_ids: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()
 
     def clone_ref(self) -> "Genome":
         return self
@@ -80,6 +81,7 @@ class TrialLog:
                 "params": {k: _plain(v) for k, v in genome.params.items()},
                 "sizing": {k: _plain(v) for k, v in genome.sizing.items()},
                 "risk": {k: _plain(v) for k, v in genome.risk.items()},
+                "words": list(genome.words),
             }
         )
 
@@ -133,6 +135,15 @@ def random_genome(
 ) -> Genome:
     limits = _limits_from(global_limits)
     params = repair(strategy_type, _sample_spec(rng, PARAM_SPEC[strategy_type]), n_assets)
+    if strategy_type in {"pairs", "lead_lag"} and n_assets > 1:
+        left = int(rng.integers(0, n_assets))
+        right = int(rng.integers(0, n_assets - 1))
+        if right >= left:
+            right += 1
+        if strategy_type == "pairs":
+            params["a"], params["b"] = left, right
+        else:
+            params["leader"], params["follower"] = left, right
     sizing = repair_sizing(_sample_spec(rng, SIZING_SPEC), limits)
     risk = repair_risk(_sample_spec(rng, RISK_SPEC), limits)
     genome = Genome(
@@ -198,6 +209,7 @@ def mutate(
         risk=repair_risk(risk, limits),
         generation=generation,
         parent_ids=(parent.id,),
+        words=parent.words,
     )
 
 
@@ -237,6 +249,7 @@ def crossover(
         risk=repair_risk(risk, limits),
         generation=generation,
         parent_ids=(left.id, right.id),
+        words=tuple(dict.fromkeys((*left.words, *right.words))),
     )
 
 
@@ -280,6 +293,7 @@ def evolve(
     log: TrialLog | None = None,
     bar: int = 0,
     cull_frac: float = 0.30,
+    ideas: list[Genome] | None = None,
 ) -> EvolutionStep:
     """Cull within each book, keep elites, refill with offspring and missing families."""
     next_pop: list[Genome] = []
@@ -299,6 +313,11 @@ def evolve(
         pool = members[: max(2, int(round(n * 0.4)))]
         n_new = n - len(survivors)
         children: list[Genome] = []
+        for idea in ideas or []:
+            if len(children) >= n_new:
+                break
+            if idea.book == book:
+                children.append(idea)
         missing = [name for name in FAMILIES if book_for(name) == book and all(g.strategy_type != name for g in survivors)]
         for name in missing:
             if len(children) >= n_new:

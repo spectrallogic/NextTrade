@@ -65,6 +65,9 @@ class Market:
     ny_date: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     utc_date: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     weekday: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
+    # 1 where that date had a real print. Leading history and gaps stay 0 so a
+    # forward-filled price cannot be traded before the asset existed.
+    tradable: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.hour_utc.size != self.close.shape[0]:
@@ -105,6 +108,7 @@ class Market:
             ny_date=self.ny_date[:end],
             utc_date=self.utc_date[:end],
             weekday=self.weekday[:end],
+            tradable=None if self.tradable is None else self.tradable[:end],
         )
 
     def clone(self) -> "Market":
@@ -130,4 +134,5 @@ class Market:
             ny_date=self.ny_date.copy(),
             utc_date=self.utc_date.copy(),
             weekday=self.weekday.copy(),
+            tradable=None if self.tradable is None else self.tradable.copy(),
         )
