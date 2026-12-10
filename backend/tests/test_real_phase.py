@@ -476,6 +476,55 @@ def test_fresh_slice_excludes_focus_names_and_does_not_fund_a_short_sample():
     assert all(row["funded"] is False for row in report["hypotheses"])
 
 
+def test_ga_names_are_d_e_f_equities_and_a_short_panel_stays_report_only():
+    from datetime import date, timedelta
+
+    from nexttrade.data import Market
+    from nexttrade.evaluation.ga_search import complexity, evaluate_ga, ga_names
+
+    assert ga_names(["NVDA", "DIS", "QCOM", "EA"], ["equity", "equity", "equity", "equity"]) == [1, 3]
+    assert complexity(("momentum", 21, "off", "off", "none", "any", "off")) == 0
+    assert complexity(("reversal", 5, "high", "stress", "gold", "monday", "fade_spike")) == 5
+    day = date(2016, 1, 4)
+    dates = []
+    while day <= date(2024, 12, 31):
+        if day.weekday() < 5:
+            dates.append(day.year * 10000 + day.month * 100 + day.day)
+        day += timedelta(days=1)
+    n = len(dates)
+    rng = np.random.default_rng(1)
+    noise = np.cumsum(rng.normal(-0.001, 0.01, size=(n, 2)), axis=0)
+    close = 100 * np.exp(noise)
+    market = Market(
+        symbols=["DIS", "EA", "GC=F"],
+        names=["Disney", "EA", "Gold"],
+        asset_classes=["equity", "equity", "commodity"],
+        venues=["yahoo", "yahoo", "yahoo"],
+        hour_index=np.arange(n) * 24,
+        open=np.column_stack([close, close[:, 0]]),
+        high=np.column_stack([close, close[:, 0]]),
+        low=np.column_stack([close, close[:, 0]]),
+        close=np.column_stack([close, close[:, 0]]),
+        volume=np.ones((n, 3)),
+        prints=np.ones((n, 3)),
+        imbalance=np.zeros((n, 3)),
+        funding=np.zeros((n, 3)),
+    )
+    market.utc_date = np.array(dates)
+    market.weekday = np.array([date(d // 10000, (d // 100) % 100, d % 100).weekday() for d in dates])
+    import os
+
+    os.environ["NEXTTRADE_GA"] = "1"
+    try:
+        report = evaluate_ga(market)
+    finally:
+        os.environ["NEXTTRADE_GA"] = "0"
+    assert report["ran"] is True
+    assert report["names"] == 2
+    assert report["trials"] >= 9
+    assert report["funded"] is False or report["champion"]["stat_pass"] is True
+
+
 def test_holm_stops_at_the_first_failure():
     from nexttrade.evaluation.fresh_ideas import _holm
 

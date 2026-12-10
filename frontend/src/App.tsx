@@ -241,6 +241,9 @@ function Milestones({ data }: { data: Snapshot }) {
         {data.universe?.fresh_ideas?.ran
           ? ` Fresh ideas on ${data.universe.fresh_ideas.names} names: ${(data.universe.fresh_ideas.hypotheses || []).map((row) => `${row.name} ${signedPct(row.costed_mean, 3)} t=${num(row.newey_west_t)} ${row.sleeve}`).join("; ")}.`
           : ""}
+        {data.universe?.ga_search?.ran
+          ? ` GA trials ${data.universe.ga_search.trials}. Champion holdout ${signedPct(data.universe.ga_search.champion?.costed_mean, 3)} (n=${data.universe.ga_search.champion?.n ?? "—"}, t=${num(data.universe.ga_search.champion?.newey_west_t)}) ${data.universe.ga_search.champion?.sleeve}. Ensemble ${signedPct(data.universe.ga_search.ensemble?.costed_mean, 3)} ${data.universe.ga_search.ensemble?.sleeve}.`
+          : ""}
       </p>
     </section>
   );

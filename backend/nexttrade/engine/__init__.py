@@ -106,6 +106,12 @@ class Desk:
         from nexttrade.evaluation.fresh_ideas import evaluate_fresh_ideas
 
         meta["fresh_ideas"] = evaluate_fresh_ideas(market)
+        from nexttrade.evaluation.ga_search import evaluate_ga
+
+        meta["ga_search"] = evaluate_ga(market)
+        from nexttrade.evaluation.ga_search import evaluate_ga
+
+        meta["ga_search"] = evaluate_ga(market)
         self.settings = apply_real_window(self.settings, market.n)
         self.meta = meta
         self.warnings = [

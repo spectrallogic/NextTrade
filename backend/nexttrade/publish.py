@@ -116,6 +116,30 @@ def main() -> None:
                 rows=" | ".join(parts),
             )
         )
+    ga = universe.get("ga_search") or {}
+    if ga:
+        champ = ga.get("champion") or {}
+        ens = ga.get("ensemble") or {}
+        print(
+            "ga_ran={ran} ga_names={names} ga_trials={trials} ga_pbo={pbo} ga_sleeve={sleeve} "
+            "champion_mean={cmean} champion_t={ct} champion_n={cn} champion_pass={cpass} champion_dsr={cdsr} "
+            "ensemble_mean={emean} ensemble_t={et} ensemble_n={en} ensemble_pass={epass}".format(
+                ran=ga.get("ran"),
+                names=ga.get("names"),
+                trials=ga.get("trials"),
+                pbo=_round_or_none(ga.get("pbo"), 3),
+                sleeve=ga.get("sleeve"),
+                cmean=_round_or_none(champ.get("costed_mean")),
+                ct=_round_or_none(champ.get("newey_west_t"), 3),
+                cn=champ.get("n"),
+                cpass=champ.get("stat_pass"),
+                cdsr=_round_or_none(champ.get("deflated_sharpe"), 3),
+                emean=_round_or_none(ens.get("costed_mean")),
+                et=_round_or_none(ens.get("newey_west_t"), 3),
+                en=ens.get("n"),
+                epass=ens.get("stat_pass"),
+            )
+        )
     models = report.get("model_comparison") or {}
     scratch = models.get("scratch_signal") or {}
     pre = models.get("pretrained_signal") or {}
