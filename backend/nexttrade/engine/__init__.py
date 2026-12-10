@@ -108,6 +108,10 @@ class Desk:
             "Evolved parameters and this run's numbers stay in data/private, which is gitignored.",
         ]
         self.tape = None
+        baseline = run_research(market, self.settings)
+        meta["baseline_book"] = _book_headlines(baseline, self.settings)
+        meta["model_comparison"] = _attach_models(market, self.settings, baseline.trials.n_trials)
+        meta["model_comparison"]["baseline_book"] = meta["baseline_book"]
         self.result = run_research(market, self.settings)
         self.cursor = market.n
         self.monitor.bars = market.n
@@ -117,6 +121,13 @@ class Desk:
             meta["intraday_symbols"] = 0
         self.boot_ms = (time.perf_counter() - started) * 1000.0
         self._sync_funded_targets()
+        self.intraday = _run_intraday_crypto(self.settings)
+        if self.intraday:
+            self.meta["intraday_crypto"] = {
+                key: self.intraday[key]
+                for key in ("days", "mean_daily", "max_drawdown", "deflated_sharpe", "funded_count", "highest_hit", "symbols")
+                if key in self.intraday
+            }
         self._write_private()
 
     def _panel(self):
@@ -469,6 +480,7 @@ class Desk:
             "attribution": _attribution(self),
             "ideas": result.ideas,
             "universe": getattr(self, "meta", None),
+            "model_comparison": (getattr(self, "meta", None) or {}).get("model_comparison"),
             "trials_total": result.trials.n_trials,
             "generation": result.generations[-1]["generation"] if result.generations else 0,
             "boot_ms": self.boot_ms,
@@ -478,10 +490,112 @@ class Desk:
         return _finite(payload)
 
 
+def _book_headlines(result, settings) -> dict:
+    from nexttrade.evaluation.attribution import paper_subset_daily
+    from nexttrade.evaluation.milestones import evaluate_milestones
+
+    sample = paper_subset_daily(result, settings)
+    board = evaluate_milestones(sample, result.trials.n_trials, settings.lockdown_min_days)
+    return {
+        "research_return": float(result.total_path[-1] / settings.initial_equity - 1.0),
+        "oos_mean_daily": board["mean_daily"],
+        "oos_days": board["days"],
+        "max_drawdown": board["max_drawdown"],
+        "deflated_sharpe": board["deflated_sharpe"],
+        "highest_checkpoint": board["highest_hit"],
+        "funded_count": int(result.funded_count),
+        "trials": int(result.trials.n_trials),
+    }
+
+
+def _attach_models(market, settings, n_trials: int) -> dict:
+    import os
+
+    comparison = {"news_embeddings": {"enabled": False, "model": "sentence-transformers/all-MiniLM-L6-v2", "license": "Apache-2.0"}}
+    if os.environ.get("NEXTTRADE_MODELS", "1") == "0":
+        comparison["skipped"] = True
+        return comparison
+    from nexttrade.model import pretrained_forecast, probe_news_encoder, score_signal_forecast, scratch_forecast
+
+    try:
+        scratch = scratch_forecast(market.close, market.symbols, settings.seed, settings.fold_days, settings.burn_days)
+    except Exception as exc:
+        comparison["scratch_signal"] = {"available": False, "reason": type(exc).__name__}
+        scratch = None
+    try:
+        pretrained, note = pretrained_forecast(market.close, market.symbols, settings.fold_days, settings.burn_days)
+    except Exception as exc:
+        pretrained, note = None, type(exc).__name__
+    if scratch is not None:
+        comparison["scratch_signal"] = score_signal_forecast(
+            market.close, scratch, market.tradable, market.volume, market.asset_classes, settings, n_trials
+        )
+        comparison["scratch_signal"]["encoder"] = "pytorch-tiny-transformer"
+    if pretrained is None:
+        comparison["pretrained_signal"] = {"available": False, "reason": note}
+        market.forecast = scratch if scratch is not None else None
+        comparison["model_used"] = "scratch-transformer" if scratch is not None else "none"
+    else:
+        comparison["pretrained_signal"] = score_signal_forecast(
+            market.close, pretrained, market.tradable, market.volume, market.asset_classes, settings, n_trials
+        )
+        comparison["pretrained_signal"]["encoder"] = "amazon/chronos-bolt-tiny"
+        comparison["pretrained_signal"]["license"] = "Apache-2.0"
+        market.forecast = pretrained
+        comparison["model_used"] = "chronos-bolt-tiny"
+    comparison["news_embeddings"] = probe_news_encoder()
+    return comparison
+
+
 def os_github_actions() -> bool:
     import os
 
     return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def _run_intraday_crypto(settings):
+    """Separate hourly Coinbase book. Same DSR and PBO gates. Not mixed into the daily milestone."""
+    from dataclasses import replace
+
+    from nexttrade.data.history import intraday_crypto_market
+    from nexttrade.evaluation.attribution import paper_subset_daily
+    from nexttrade.evaluation.milestones import evaluate_milestones
+
+    market = intraday_crypto_market()
+    if market is None:
+        return {"note": "Coinbase hourly history was not available.", "funded_count": 0}
+    days = market.n // 24
+    holdout = 30
+    burn = 40
+    if burn + holdout >= days - 5:
+        return {"days": days, "symbols": market.n_assets, "note": "hourly sample is shorter than the walk-forward window", "funded_count": 0}
+    tuned = replace(
+        settings,
+        mode="real",
+        bars_per_day=24,
+        history_days=days,
+        holdout_days=holdout,
+        burn_days=burn,
+        fold_days=10,
+        min_history_days=30,
+        min_oos_days=12,
+        min_trades=5,
+        population=8,
+    )
+    result = run_research(market, tuned)
+    sample = paper_subset_daily(result, tuned)
+    board = evaluate_milestones(sample, result.trials.n_trials, settings.lockdown_min_days)
+    return {
+        "days": int(board["days"]),
+        "mean_daily": board["mean_daily"],
+        "max_drawdown": board["max_drawdown"],
+        "deflated_sharpe": board["deflated_sharpe"],
+        "funded_count": int(result.funded_count),
+        "highest_hit": board["highest_hit"],
+        "symbols": int(market.n_assets),
+        "bars": int(market.n),
+        "note": "Hourly Coinbase panel. Same deflated-Sharpe and PBO gates. Not mixed into the daily milestone.",
+    }
 
 
 def _milestones(desk: Desk) -> dict:

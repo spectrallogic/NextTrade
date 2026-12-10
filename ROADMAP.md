@@ -4,12 +4,19 @@ The stretch is +2% per trading day, net of costs, on out-of-sample and live pape
 
 What is in the tree now: a broad daily panel, walk-forward with the existing gates, word-pair ideation when the population stalls, a paper subset for the cheap loop, and a lockdown flag if something clears hedge-fund pace with the gates still passing.
 
+## Done in the latest iteration
+
+- Point-in-time S&P membership from a public MIT snapshot file back to 1996, applied only backward. Names Yahoo has dropped are still missing.
+- A long-only cross-sectional book, cut (never levered) in a high-vol regime.
+- Thin names pay up to 3× the base cost. Nothing pays less than the base schedule.
+- Word seeds can spawn that cross-sectional book, not only nudge an old family.
+- A separate hourly Coinbase crypto walk-forward. Same deflated-Sharpe and PBO gates. It is not mixed into the daily milestone.
+- A context gene fed by frozen Chronos-Bolt-Tiny, compared with a tiny scratch transformer and with the non-model book. Same gates. News embeddings off. Listing prints of 10× or more earn nothing.
+
 ## Next iterations
 
-1. **Point-in-time membership.** Replace the current S&P 500 file with a survivorship-safe history (additions and deletions by date). Until that exists, every equity result carries the bias noted on the dashboard.
-2. **Name-level costs.** Spreads and borrow differ a lot across the panel. A single equity schedule is honest as an average and too kind to the illiquid tail.
-3. **Intraday for the subset only.** Hourly bars are cached for about 60 days. A later round can walk-forward that panel on its own and keep it out of the daily gates, which is where the 60-day milestone is measured.
-4. **Reputable crypto volume.** Prefer Coinbase or Kraken prints over the Yahoo composite when those histories are long enough. Binance is often blocked from US runners.
-5. **Private persistence.** After the repo is private, an artifact or a private branch can keep `data/private/` between runs. Do not turn that on while the repo is public. See `docs/ALWAYS_ON.md` for the Actions-minute tradeoff.
-6. **Ideation review.** Word seeds are logged. A later round can retire families that the words keep resurrecting with no out-of-sample edge, still without loosening the deflated-Sharpe gate.
-7. **Live trading stays closed.** Nothing on this list removes the hard disable, the trade-only key rule, or the ban on withdrawal scopes.
+1. **Delisted price history.** Point-in-time membership cannot invent a price series Yahoo no longer serves. A survivorship-safe panel needs those dead names.
+2. **Borrow and spread by name.** The liquidity multiplier is a blunt proxy, not a located borrow.
+3. **Longer crypto intraday.** Coinbase hourly is a few months. A longer reputable history would make that book eligible for the 60-day milestone on its own.
+4. **Private persistence.** After the repo is private, an artifact can keep `data/private/` between runs. Do not turn that on while the repo is public. See `docs/ALWAYS_ON.md`.
+5. **Live trading stays closed.** Nothing on this list removes the hard disable, the trade-only key rule, or the ban on withdrawal scopes.

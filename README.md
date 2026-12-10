@@ -79,9 +79,11 @@ Runtime libraries are permissive: FastAPI (MIT), Uvicorn (BSD), NumPy (BSD), htt
 
 ## Real data, without publishing the result
 
-`NEXTTRADE_MODE=real` builds a broad daily panel (current S&P 500 constituents, liquid ETFs, commodity futures, FX majors, and about 40 crypto pairs) from keyless Yahoo charts, with Coinbase and Kraken as reputable crypto fallbacks. The S&P file is the current membership, so it is survivorship-biased. That limitation is on the dashboard and in `ROADMAP.md`.
+`NEXTTRADE_MODE=real` builds a broad daily panel (S&P 500 names, liquid ETFs, commodity futures, FX majors, and about 40 crypto pairs) from keyless Yahoo charts, with Coinbase and Kraken as reputable crypto fallbacks. Equity membership follows a public MIT point-in-time S&P file back to 1996: a name is tradable only on dates it was in that file. Companies Yahoo has delisted are still missing, so a residual survivorship bias remains. That limitation is on the dashboard and in `ROADMAP.md`.
 
 The paper loop trades a liquid subset. Research sees the whole panel. Word-pair ideation runs when fitness stalls; those births go through the same trial log and the same gates. Milestones at +0.1%, +0.25%, +0.5%, +1% (checkpoint 1), and +2% are averages on out-of-sample, holdout, and live paper days only, after costs, and only after 60 trading days. A lockdown banner appears if a strategy clears the capital gates at a net pace of at least 0.1% per day over that kind of sample with the deflated Sharpe still passing.
+
+A `context` strategy can read a walk-forward forecast. The default encoder is frozen Chronos-Bolt-Tiny (Apache-2.0). A one-layer PyTorch transformer is the scratch comparison. Both are scored with the same costs, deflated Sharpe, PBO, and holdout as the rest of the book. News embeddings stay off. See `docs/MODEL.md`. The public job sets `NEXTTRADE_MODELS=0`, so it does not download weights.
 
 Results, genomes, and snapshots are written to `data/private/`, which is gitignored. They are not committed. The weekday GitHub Actions job recomputes and prints only whether lockdown fired. It does not upload artifacts or GitHub Pages. If the repo is made private, Actions minutes become limited; keep the job daily. See `docs/ALWAYS_ON.md`.
 

@@ -8,7 +8,7 @@ The always-on loop is a scheduled GitHub Actions run, not a server. It refetches
 - Price caches live in the Actions cache. Those are public market prints, not alpha.
 - The job prints only `lockdown=yes|no`. It does not print returns, Sharpe, or parameters.
 - It does not upload an artifact and it does not publish GitHub Pages. Both of those would put the result on the public internet.
-- Read a run on your own machine: `NEXTTRADE_MODE=real ./start.sh` or `python -m nexttrade.publish`. Output lands in `data/private/`, which is gitignored.
+- Read a run on your own machine: `NEXTTRADE_MODE=real ./start.sh` or `NEXTTRADE_SEED=7 NEXTTRADE_MODELS=1 PYTHONPATH=backend python -m nexttrade.publish`. Output lands in `data/private/`, which is gitignored. The public job sets `NEXTTRADE_MODELS=0` so it does not download model weights.
 - If a lockdown fires on the runner, even the local file written there is replaced with a withheld flag. Re-run on a machine you control.
 
 ## If the repo is later made private

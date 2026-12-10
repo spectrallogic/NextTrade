@@ -73,6 +73,19 @@ WORD_FAMILY: dict[str, str] = {
     "whisper": "social_spike",
     "headline": "social_spike",
     "panic": "social_spike",
+    "breadth": "cross_section",
+    "rotation": "cross_section",
+    "dispersion": "cross_section",
+    "factor": "cross_section",
+    "sector": "cross_section",
+    "quality": "cross_section",
+    "value": "cross_section",
+    "growth": "cross_section",
+    "size": "cross_section",
+    "context": "context",
+    "attention": "context",
+    "memory": "context",
+    "echoes": "context",
 }
 
 
@@ -102,6 +115,12 @@ def _nudge(params: dict, sizing: dict, risk: dict, word: str) -> None:
         params["entry_z"] = float(params["entry_z"]) * 0.9
     if word in {"herd", "river", "drift", "wave"} and "slow" in params:
         params["slow"] = int(params["slow"]) + 5
+    if "lookback" in params and word in {"breadth", "rotation", "dispersion", "season", "duration"}:
+        params["lookback"] = int(params["lookback"]) + 21
+    if "lookback" in params and word in {"heat", "hurry", "snap"}:
+        params["lookback"] = max(21, int(params["lookback"]) - 10)
+    if "top_frac" in params and word in {"quality", "fence", "brake"}:
+        params["top_frac"] = float(params["top_frac"]) * 0.8
     if word in {"echo", "shadow", "lag"} and "lag" in params:
         params["lag"] = int(params["lag"]) + 1
     if word in {"whisper", "quiet", "patience", "cushion"}:

@@ -18,12 +18,19 @@ def portfolio_returns(signal: np.ndarray, close: np.ndarray, cost_rate: np.ndarr
         raise ValueError("signal and close shapes must match")
     asset_ret = np.zeros_like(close)
     asset_ret[1:] = close[1:] / np.maximum(close[:-1], 1e-12) - 1.0
+    # Listing artifacts (a new coin printing 0.01 then 7000) are not returns.
+    # Real daily moves of 10× or more are vanishingly rare; they earn nothing.
+    asset_ret = np.where(np.abs(asset_ret) >= 10.0, 0.0, asset_ret)
     held = np.zeros_like(signal)
     held[1:] = signal[:-1]
     previous = np.zeros_like(held)
     previous[1:] = held[:-1]
     turnover = np.abs(held - previous)
-    costs = np.asarray(cost_rate, dtype=float).reshape(1, -1)
+    costs = np.asarray(cost_rate, dtype=float)
+    if costs.ndim == 1:
+        costs = costs.reshape(1, -1)
+    elif costs.shape[0] != signal.shape[0] and costs.shape[0] > signal.shape[0] and costs.shape[1] == signal.shape[1]:
+        costs = costs[: signal.shape[0]]
     per_asset = held * asset_ret - turnover * costs
     return per_asset.sum(axis=1)
 

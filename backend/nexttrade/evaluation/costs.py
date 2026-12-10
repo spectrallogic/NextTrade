@@ -33,3 +33,37 @@ def cost_for(asset_class: str) -> Cost:
 
 def cost_vector(asset_classes: list[str]) -> list[float]:
     return [cost_for(name).one_way for name in asset_classes]
+
+
+def liquidity_scaled_costs(close, volume, asset_classes: list[str], window: int = 21) -> "np.ndarray":
+    """Raise costs on thin names. Never cheaper than the base schedule, never above 3x.
+
+    The multiplier uses a trailing average of dollar volume, so today's print
+    does not get a free pass and the future is not used.
+    """
+    import numpy as np
+
+    from nexttrade.features.indicators import rolling_mean
+
+    close = np.asarray(close, dtype=float)
+    volume = np.asarray(volume, dtype=float)
+    base = np.array([cost_for(name).one_way for name in asset_classes], dtype=float)
+    dollar = np.maximum(volume, 0.0) * np.maximum(close, 0.0)
+    trail = rolling_mean(dollar, window)
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ref = np.nanmedian(np.where(trail > 0, trail, np.nan), axis=1)
+    multiplier = np.ones_like(trail)
+    for i, center in enumerate(ref):
+        if not np.isfinite(center) or center <= 0:
+            continue
+        row = trail[i]
+        scaled = center / np.maximum(row, 1e-6)
+        scaled = np.clip(scaled, 1.0, 3.0)
+        scaled = np.where(np.isfinite(row) & (row > 0), scaled, 1.5)
+        multiplier[i] = scaled
+    multiplier = np.nan_to_num(multiplier, nan=1.0, posinf=3.0, neginf=1.0)
+    multiplier = np.maximum(multiplier, 1.0)
+    return base.reshape(1, -1) * multiplier

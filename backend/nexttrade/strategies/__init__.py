@@ -28,6 +28,8 @@ FAMILIES: tuple[str, ...] = (
     "momentum",
     "pairs",
     "lead_lag",
+    "cross_section",
+    "context",
     "opening_range_breakout",
     "scheduled_event",
     "funding_carry",
@@ -35,7 +37,7 @@ FAMILIES: tuple[str, ...] = (
     "social_spike",
 )
 
-CORE_TYPES = ("trend", "mean_reversion", "momentum", "pairs", "lead_lag")
+CORE_TYPES = ("trend", "mean_reversion", "momentum", "pairs", "lead_lag", "cross_section", "context")
 SLEEVE_TYPES = (
     "opening_range_breakout",
     "scheduled_event",
@@ -50,6 +52,8 @@ FAMILY_LABELS = {
     "momentum": "Momentum",
     "pairs": "Pairs residual",
     "lead_lag": "Cross-asset lead-lag",
+    "cross_section": "Cross-sectional book",
+    "context": "Context model",
     "opening_range_breakout": "Opening-range breakout",
     "scheduled_event": "Scheduled macro event",
     "funding_carry": "Funding-rate carry",
@@ -84,6 +88,13 @@ PARAM_SPEC: dict[str, dict[str, tuple]] = {
         "lag": (1, 3, "int"),
         "hold_bars": (1, 4, "int"),
         "threshold": (0.0015, 0.02, "float"),
+    },
+    "cross_section": {
+        "lookback": (21, 252, "int"),
+        "top_frac": (0.10, 0.30, "float"),
+    },
+    "context": {
+        "scale": (0.25, 1.0, "float"),
     },
     "opening_range_breakout": {
         "range_bars": (1, 2, "int"),
@@ -548,12 +559,75 @@ def sig_social(close, hours, classes, params, ctx, sizing) -> np.ndarray:
     return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
 
 
+def sig_context(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Trade a causal next-period forecast. Flat when no model was attached."""
+    forecast = ctx.get("forecast")
+    if forecast is None:
+        return np.zeros_like(close)
+    forecast = np.asarray(forecast, dtype=float)
+    if forecast.shape != close.shape:
+        return np.zeros_like(close)
+    scale = float(params.get("scale", 1.0))
+    raw = np.clip(forecast, -0.05, 0.05) / 0.05 * float(sizing["name_cap"]) * scale
+    return _finish(raw, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def stress_scale(close: np.ndarray) -> np.ndarray:
+    """Cut risk when market vol is in the top quintile of the prior year. Never above 1."""
+    market = returns(close).mean(axis=1)
+    vol = rolling_std(market, 20)
+    scale = np.ones(close.shape[0], dtype=float)
+    window = 252
+    for i in range(window, close.shape[0]):
+        hist = vol[i - window : i]
+        hist = hist[np.isfinite(hist)]
+        if hist.size < 40 or not np.isfinite(vol[i]):
+            continue
+        if vol[i] >= np.quantile(hist, 0.80):
+            scale[i] = 0.25
+    return scale
+
+
+def sig_cross_section(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Long-only top slice inside each asset class. Gross is capped. No shorts, no leverage.
+
+    A high-vol regime cuts the book to a quarter. It never scales the book up.
+    """
+    lookback = int(params["lookback"])
+    top = float(params["top_frac"])
+    trail = np.zeros_like(close)
+    if close.shape[0] > lookback:
+        trail[lookback:] = close[lookback:] / np.maximum(close[:-lookback], 1e-12) - 1.0
+    weights = np.zeros_like(close)
+    class_index: dict[str, np.ndarray] = {}
+    for j, name in enumerate(classes):
+        class_index.setdefault(name, []).append(j)
+    class_index = {name: np.array(idx, dtype=int) for name, idx in class_index.items()}
+    slot = float(sizing["name_cap"])
+    for i in range(lookback, close.shape[0]):
+        for idx in class_index.values():
+            values = trail[i, idx]
+            finite = np.isfinite(values)
+            if int(finite.sum()) < 5:
+                continue
+            cutoff = np.quantile(values[finite], 1.0 - top)
+            picked = finite & (values >= cutoff) & (values > 0)
+            if not np.any(picked):
+                continue
+            chosen = idx[picked]
+            weights[i, chosen] = slot / max(len(chosen), 1)
+    weights = weights * stress_scale(close)[:, None]
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
 DISPATCH = {
     "trend": sig_trend,
     "mean_reversion": sig_mean_reversion,
     "momentum": sig_momentum,
     "pairs": sig_pairs,
     "lead_lag": sig_lead_lag,
+    "cross_section": sig_cross_section,
+    "context": sig_context,
     "opening_range_breakout": sig_opening_range_clean,
     "scheduled_event": sig_scheduled_event,
     "funding_carry": sig_funding,
@@ -576,6 +650,7 @@ class SignalContext:
     funding: np.ndarray
     sentiment: np.ndarray
     intensity: np.ndarray
+    forecast: np.ndarray | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -589,6 +664,7 @@ class SignalContext:
             "funding": self.funding,
             "sentiment": self.sentiment,
             "intensity": self.intensity,
+            "forecast": self.forecast,
         }
 
 
