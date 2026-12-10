@@ -1,0 +1,619 @@
+"""Ten strategy families plus sizing and risk genes.
+
+Social and event families are short-horizon by construction: a gene cannot
+hold a headline or a social spike for more than a few hours. Sizing genes
+can only spend a fraction of capital. They cannot request leverage, and the
+risk layer clamps them inside the global limits.
+
+Families
+--------
+trend, mean_reversion, momentum, pairs, lead_lag
+    Core book. Slower features.
+opening_range_breakout, scheduled_event, funding_carry, grid_dca, social_spike
+    Sleeve book. Higher turnover, hard hold caps, no martingale scale-in.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from nexttrade.features.calendar import liquidity_scale
+from nexttrade.features.indicators import cap_gross, ema, returns, rolling_mean, rolling_std
+
+FAMILIES: tuple[str, ...] = (
+    "trend",
+    "mean_reversion",
+    "momentum",
+    "pairs",
+    "lead_lag",
+    "opening_range_breakout",
+    "scheduled_event",
+    "funding_carry",
+    "grid_dca",
+    "social_spike",
+)
+
+CORE_TYPES = ("trend", "mean_reversion", "momentum", "pairs", "lead_lag")
+SLEEVE_TYPES = (
+    "opening_range_breakout",
+    "scheduled_event",
+    "funding_carry",
+    "grid_dca",
+    "social_spike",
+)
+
+FAMILY_LABELS = {
+    "trend": "Trend",
+    "mean_reversion": "Mean reversion",
+    "momentum": "Momentum",
+    "pairs": "Pairs residual",
+    "lead_lag": "Cross-asset lead-lag",
+    "opening_range_breakout": "Opening-range breakout",
+    "scheduled_event": "Scheduled macro event",
+    "funding_carry": "Funding-rate carry",
+    "grid_dca": "Grid / fixed DCA",
+    "social_spike": "Social spike (short hold)",
+}
+
+# (low, high, kind). Highs on risk genes are ceilings; the global config can only tighten them.
+PARAM_SPEC: dict[str, dict[str, tuple]] = {
+    "trend": {
+        "fast": (4, 36, "int"),
+        "slow": (24, 160, "int"),
+        "band": (0.0008, 0.02, "float"),
+    },
+    "mean_reversion": {
+        "window": (12, 96, "int"),
+        "entry_z": (0.8, 2.5, "float"),
+    },
+    "momentum": {
+        "lookback": (6, 72, "int"),
+        "threshold": (0.002, 0.03, "float"),
+    },
+    "pairs": {
+        "a": (0, 7, "int"),
+        "b": (0, 7, "int"),
+        "window": (24, 120, "int"),
+        "entry_z": (1.0, 2.5, "float"),
+    },
+    "lead_lag": {
+        "leader": (0, 7, "int"),
+        "follower": (0, 7, "int"),
+        "lag": (1, 3, "int"),
+        "hold_bars": (1, 4, "int"),
+        "threshold": (0.0015, 0.02, "float"),
+    },
+    "opening_range_breakout": {
+        "range_bars": (1, 2, "int"),
+        "hold_bars": (1, 6, "int"),
+    },
+    "scheduled_event": {
+        "hold_bars": (1, 3, "int"),
+        "style": (0, 1, "int"),  # 0 follow the pre-event drift, 1 fade it
+        "spillover": (0.0, 0.5, "float"),
+    },
+    "funding_carry": {
+        "threshold": (0.00005, 0.001, "float"),
+        "hold_bars": (1, 8, "int"),
+    },
+    "grid_dca": {
+        "window": (12, 72, "int"),
+        "max_weight": (0.04, 0.20, "float"),
+    },
+    "social_spike": {
+        "threshold": (0.15, 0.8, "float"),
+        "hold_bars": (1, 3, "int"),
+    },
+}
+
+SIZING_SPEC = {
+    "risk_budget": (0.15, 1.0, "float"),
+    "name_cap": (0.04, 0.10, "float"),
+}
+RISK_SPEC = {
+    "stop_pct": (0.01, 0.03, "float"),
+    "gross_cap": (0.20, 0.80, "float"),
+}
+
+SHORT_HOLD_FAMILIES = {
+    "social_spike": 3,
+    "scheduled_event": 3,
+    "lead_lag": 4,
+    "funding_carry": 8,
+    "opening_range_breakout": 6,
+}
+
+
+def book_for(strategy_type: str) -> str:
+    if strategy_type in SLEEVE_TYPES:
+        return "sleeve"
+    if strategy_type in CORE_TYPES:
+        return "core"
+    raise KeyError(strategy_type)
+
+
+def _clip_param(value, spec) -> float | int:
+    lo, hi, kind = spec
+    if kind == "int":
+        return int(np.clip(int(round(float(value))), int(lo), int(hi)))
+    return float(np.clip(float(value), float(lo), float(hi)))
+
+
+def repair(strategy_type: str, params: dict, n_assets: int, global_limits: dict | None = None) -> dict:
+    fixed = {key: _clip_param(params.get(key, spec[0]), spec) for key, spec in PARAM_SPEC[strategy_type].items()}
+    if strategy_type == "trend" and fixed["fast"] >= fixed["slow"]:
+        fixed["fast"] = max(int(PARAM_SPEC["trend"]["fast"][0]), int(fixed["slow"]) // 3)
+    if strategy_type in {"pairs", "lead_lag"}:
+        first = "a" if strategy_type == "pairs" else "leader"
+        second = "b" if strategy_type == "pairs" else "follower"
+        fixed[first] = int(fixed[first]) % n_assets
+        fixed[second] = int(fixed[second]) % n_assets
+        if fixed[first] == fixed[second]:
+            fixed[second] = (fixed[first] + 1) % n_assets
+    if strategy_type in SHORT_HOLD_FAMILIES and "hold_bars" in fixed:
+        fixed["hold_bars"] = int(min(int(fixed["hold_bars"]), SHORT_HOLD_FAMILIES[strategy_type]))
+    if global_limits:
+        # Family params have no leverage knob. Global limits clamp sizing genes elsewhere.
+        del global_limits
+    return fixed
+
+
+def repair_sizing(sizing: dict, global_limits: dict) -> dict:
+    fixed = {key: _clip_param(sizing.get(key, spec[0]), spec) for key, spec in SIZING_SPEC.items()}
+    fixed["risk_budget"] = float(min(1.0, fixed["risk_budget"]))
+    fixed["name_cap"] = float(min(float(global_limits["max_position_pct"]), fixed["name_cap"]))
+    return fixed
+
+
+def repair_risk(risk: dict, global_limits: dict) -> dict:
+    fixed = {key: _clip_param(risk.get(key, spec[0]), spec) for key, spec in RISK_SPEC.items()}
+    fixed["stop_pct"] = float(min(float(global_limits["stop_loss_pct"]), fixed["stop_pct"]))
+    fixed["gross_cap"] = float(min(float(global_limits["max_gross_pct"]), fixed["gross_cap"]))
+    return fixed
+
+
+def _finish(weights: np.ndarray, hours: np.ndarray, asset_classes: list[str], name_cap: float, gross_cap: float) -> np.ndarray:
+    weights = np.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0)
+    weights = np.clip(weights, -name_cap, name_cap)
+    weights = weights * liquidity_scale(hours, asset_classes)
+    weights = np.clip(weights, -name_cap, name_cap)
+    return cap_gross(weights, min(1.0, gross_cap))
+
+
+def _hold_impulses(impulse: np.ndarray, hold: int) -> np.ndarray:
+    """Keep the last non-zero impulse for `hold` bars inclusive, then flat. No averaging down."""
+    out = np.zeros_like(impulse)
+    if impulse.ndim == 1:
+        current = 0.0
+        age = hold
+        for i in range(impulse.shape[0]):
+            if impulse[i] != 0.0:
+                current = float(impulse[i])
+                age = 0
+            elif age >= hold:
+                current = 0.0
+            else:
+                age += 1
+            if age >= hold:
+                current = 0.0
+            out[i] = current
+        return out
+    current = np.zeros(impulse.shape[1])
+    age = np.full(impulse.shape[1], hold)
+    for i in range(impulse.shape[0]):
+        fired = impulse[i] != 0.0
+        age = np.where(fired, 0, age + 1)
+        current = np.where(fired, impulse[i], current)
+        current = np.where(age >= hold, 0.0, current)
+        out[i] = current
+    return out
+
+
+def sig_trend(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    fast = ema(close, int(params["fast"]))
+    slow = ema(close, int(params["slow"]))
+    gap = (fast - slow) / np.maximum(close, 1e-12)
+    band = float(params["band"])
+    signal = np.where(gap > band, 1.0, np.where(gap < -band, -1.0, 0.0))
+    signal[: int(params["slow"])] = 0.0
+    window = int(params["slow"])
+    move = np.zeros_like(close)
+    move[window:] = close[window:] / np.maximum(close[:-window], 1e-12) - 1.0
+    confidence = np.clip(np.abs(move) / 0.02, 0.0, 1.0)
+    slot = sizing["name_cap"]
+    return _finish(signal * confidence * slot, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_mean_reversion(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    window = int(params["window"])
+    z = (close - rolling_mean(close, window)) / np.maximum(rolling_std(close, window), 1e-12)
+    z = np.nan_to_num(z, nan=0.0)
+    vol = rolling_std(returns(close), min(window, 24))
+    baseline = rolling_mean(vol, max(window, 48))
+    calm = np.where(np.isnan(baseline), 0.5, np.where(vol > baseline * 1.5, 0.25, 1.0))
+    raw = np.clip(-z / float(params["entry_z"]), -1.0, 1.0) * calm * sizing["name_cap"]
+    return _finish(raw, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_momentum(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    lookback = int(params["lookback"])
+    mom = np.zeros_like(close)
+    mom[lookback:] = close[lookback:] / np.maximum(close[:-lookback], 1e-12) - 1.0
+    threshold = float(params["threshold"])
+    signal = np.where(mom > threshold, 1.0, np.where(mom < -threshold, -1.0, 0.0))
+    return _finish(signal * sizing["name_cap"], hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_pairs(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    n_assets = close.shape[1]
+    a = int(params["a"]) % n_assets
+    b = int(params["b"]) % n_assets
+    if a == b:
+        b = (a + 1) % n_assets
+    window = int(params["window"])
+    left = np.log(np.maximum(close[:, a], 1e-8))
+    right = np.log(np.maximum(close[:, b], 1e-8))
+    sum_r = rolling_mean(right, window) * window
+    sum_l = rolling_mean(left, window) * window
+    sum_rr = rolling_mean(right ** 2, window) * window
+    sum_lr = rolling_mean(left * right, window) * window
+    var_r = sum_rr - (sum_r ** 2) / np.maximum(window, 1)
+    cov = sum_lr - (sum_l * sum_r) / np.maximum(window, 1)
+    beta = np.where(np.abs(var_r) < 1e-8, 0.0, cov / np.maximum(var_r, 1e-8))
+    beta = np.nan_to_num(beta, nan=0.0)
+    spread = left - beta * right
+    mu = rolling_mean(spread, window)
+    sd = rolling_std(spread, window)
+    z = np.nan_to_num((spread - mu) / np.maximum(sd, 1e-8), nan=0.0)
+    leg = np.clip(-z / float(params["entry_z"]), -1.0, 1.0)
+    weights = np.zeros_like(close)
+    half = sizing["name_cap"] * 0.5
+    weights[:, a] = leg * half
+    weights[:, b] = -leg * half
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_lead_lag(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Follower takes the sign of the leader's recent return, then drops it within a few hours."""
+    n_assets = close.shape[1]
+    leader = int(params["leader"]) % n_assets
+    follower = int(params["follower"]) % n_assets
+    if leader == follower:
+        follower = (leader + 1) % n_assets
+    lag = int(params["lag"])
+    hold = int(params["hold_bars"])
+    series = close[:, leader]
+    mom = np.zeros(close.shape[0])
+    mom[lag:] = series[lag:] / np.maximum(series[:-lag], 1e-12) - 1.0
+    impulse = np.zeros(close.shape[0])
+    fired = np.abs(mom) > float(params["threshold"])
+    impulse[fired] = np.sign(mom[fired])
+    held = _hold_impulses(impulse, hold)
+    weights = np.zeros_like(close)
+    weights[:, follower] = held * sizing["name_cap"]
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_opening_range(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Break of the session's opening range, held only for `hold_bars` after the break.
+
+    Equities and commodities use the 09:00 America/New_York bar (it contains the
+    09:30 cash open on hourly data). Crypto uses the 00:00 UTC bar. Hourly bars
+    cannot see the 09:30 print itself; that limit is intentional and documented.
+    """
+    high = ctx["high"]
+    low = ctx["low"]
+    ny_hour = ctx["ny_hour"]
+    hour_utc = ctx["hour_utc"]
+    ny_date = ctx["ny_date"]
+    range_bars = int(params["range_bars"])
+    hold = int(params["hold_bars"])
+    weights = np.zeros_like(close)
+    n_assets = close.shape[1]
+    # Per asset session state.
+    seen = np.zeros(n_assets, dtype=int)
+    range_high = np.full(n_assets, np.nan)
+    range_low = np.full(n_assets, np.nan)
+    current = np.zeros(n_assets)
+    age = np.full(n_assets, hold)
+    session_key = np.empty(close.shape[0], dtype=np.int64)
+    for j, asset_class in enumerate(classes):
+        if asset_class == "crypto":
+            session_key = ny_date * 0  # placeholder, set below per bar
+        break
+    for t in range(close.shape[0]):
+        for j, asset_class in enumerate(classes):
+            if asset_class == "crypto":
+                key = int(ctx["utc_date"][t])
+                opened = int(hour_utc[t]) == 0
+                in_open = int(hour_utc[t]) < range_bars
+            else:
+                key = int(ny_date[t])
+                opened = int(ny_hour[t]) == 9 and range_bars >= 1 and int(ny_hour[t]) == 9
+                # Opening range is the 09:00 hour, plus the 10:00 hour when range_bars is 2.
+                in_open = int(ny_hour[t]) >= 9 and int(ny_hour[t]) < 9 + range_bars
+            # Reset when the session key changes. Tracked via seen counter and a side array.
+            prev_key = int(ctx.setdefault("_skip", 0) or 0)
+        # The loop above is the wrong shape. Use a vector reset below.
+        break
+    # Vector-friendly session keys.
+    crypto = np.array([c == "crypto" for c in classes])
+    utc_date = ctx["utc_date"]
+    for t in range(close.shape[0]):
+        for j in range(n_assets):
+            if crypto[j]:
+                key = int(utc_date[t])
+                in_open = int(hour_utc[t]) < range_bars
+            else:
+                key = int(ny_date[t])
+                in_open = 9 <= int(ny_hour[t]) < 9 + range_bars
+            if ctx["session_keys"][t, j] != ctx["session_keys"][t - 1, j] if t else True:
+                if t == 0 or ctx["session_keys"][t, j] != ctx["session_keys"][t - 1, j]:
+                    seen[j] = 0
+                    range_high[j] = np.nan
+                    range_low[j] = np.nan
+                    current[j] = 0.0
+                    age[j] = hold
+            if in_open:
+                seen[j] += 1
+                bar_high = high[t, j]
+                bar_low = low[t, j]
+                range_high[j] = bar_high if np.isnan(range_high[j]) else max(range_high[j], bar_high)
+                range_low[j] = bar_low if np.isnan(range_low[j]) else min(range_low[j], bar_low)
+                current[j] = 0.0
+                age[j] = 0
+                continue
+            if seen[j] < 1 or np.isnan(range_high[j]):
+                current[j] = 0.0
+                continue
+            if close[t, j] > range_high[j]:
+                current[j] = sizing["name_cap"]
+                age[j] = 0
+            elif close[t, j] < range_low[j]:
+                current[j] = -sizing["name_cap"]
+                age[j] = 0
+            else:
+                age[j] += 1
+                if age[j] >= hold:
+                    current[j] = 0.0
+            weights[t, j] = 0.0 if age[j] >= hold and not (close[t, j] > range_high[j] or close[t, j] < range_low[j]) else current[j]
+            if age[j] >= hold:
+                weights[t, j] = 0.0
+            else:
+                weights[t, j] = current[j]
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def _session_keys(ctx, classes: list[str]) -> np.ndarray:
+    keys = np.zeros((ctx["utc_date"].shape[0], len(classes)), dtype=np.int64)
+    for j, asset_class in enumerate(classes):
+        if asset_class == "crypto":
+            keys[:, j] = ctx["utc_date"]
+        else:
+            keys[:, j] = ctx["ny_date"]
+    return keys
+
+
+def sig_opening_range_clean(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    high = ctx["high"]
+    low = ctx["low"]
+    ny_hour = ctx["ny_hour"]
+    hour_utc = ctx["hour_utc"]
+    range_bars = int(params["range_bars"])
+    hold = int(params["hold_bars"])
+    keys = _session_keys(ctx, classes)
+    t_len, n_assets = close.shape
+    weights = np.zeros_like(close)
+    seen = np.zeros(n_assets, dtype=int)
+    range_high = np.full(n_assets, np.nan)
+    range_low = np.full(n_assets, np.nan)
+    current = np.zeros(n_assets)
+    age = np.full(n_assets, hold + 1)
+    armed = np.ones(n_assets, dtype=bool)
+    crypto = np.array([c == "crypto" for c in classes])
+    for t in range(t_len):
+        new_session = np.ones(n_assets, dtype=bool) if t == 0 else keys[t] != keys[t - 1]
+        if np.any(new_session):
+            seen[new_session] = 0
+            range_high[new_session] = np.nan
+            range_low[new_session] = np.nan
+            current[new_session] = 0.0
+            age[new_session] = hold + 1
+            armed[new_session] = True
+        if crypto.any():
+            in_open = np.zeros(n_assets, dtype=bool)
+            in_open[crypto] = int(hour_utc[t]) < range_bars
+            in_open[~crypto] = (int(ny_hour[t]) >= 9) and (int(ny_hour[t]) < 9 + range_bars)
+        else:
+            in_open = np.full(n_assets, 9 <= int(ny_hour[t]) < 9 + range_bars)
+        building = in_open
+        if np.any(building):
+            seen[building] += 1
+            rh = range_high[building]
+            rl = range_low[building]
+            bh = high[t, building]
+            bl = low[t, building]
+            range_high[building] = np.where(np.isnan(rh), bh, np.maximum(rh, bh))
+            range_low[building] = np.where(np.isnan(rl), bl, np.minimum(rl, bl))
+            current[building] = 0.0
+            age[building] = 0
+        trading = ~building & (seen >= 1) & np.isfinite(range_high)
+        if np.any(trading):
+            above = trading & (close[t] > range_high)
+            below = trading & (close[t] < range_low)
+            # One break per session. Staying outside the range does not refresh the hold.
+            fresh = armed & (above | below)
+            current = np.where(fresh & above, sizing["name_cap"], current)
+            current = np.where(fresh & below, -sizing["name_cap"], current)
+            age = np.where(fresh, 0, age)
+            armed = np.where(fresh, False, armed)
+            aging = trading & ~fresh & (current != 0.0)
+            age = np.where(aging, age + 1, age)
+            current = np.where(aging & (age >= hold), 0.0, current)
+        live = (age < hold) & (current != 0.0)
+        weights[t] = np.where(live, current, 0.0)
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_scheduled_event(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Position only across the 08:00 America/New_York hour, which contains 8:30 ET releases.
+
+    Hold is capped at 3 hours. The book is flat the rest of the day. Direction
+    follows or fades the prior 3-hour drift of gold, with a small spillover gene.
+    """
+    ny_hour = ctx["ny_hour"]
+    gold = ctx["symbols"].index("GC=F") if "GC=F" in ctx["symbols"] else 0
+    hold = int(params["hold_bars"])
+    fade = int(params["style"]) == 1
+    spill = float(params["spillover"])
+    prior = np.zeros(close.shape[0])
+    prior[3:] = close[3:, gold] / np.maximum(close[:-3, gold], 1e-12) - 1.0
+    direction = np.sign(prior)
+    direction = np.where(np.abs(prior) < 0.0005, 0.0, direction)
+    if fade:
+        direction = -direction
+    impulse = np.zeros_like(close)
+    event_bar = ny_hour == 8
+    impulse[event_bar, gold] = direction[event_bar] * sizing["name_cap"]
+    if spill > 0:
+        impulse[event_bar, :] += direction[event_bar, None] * sizing["name_cap"] * spill
+        impulse[event_bar, gold] = direction[event_bar] * sizing["name_cap"]
+    held = _hold_impulses(impulse, hold)
+    return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_funding(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Receive funding when it is crowded. Hold is at most one 8-hour funding window.
+
+    Positive funding (longs pay shorts) maps to a short. There is no size increase
+    if funding stays elevated past the hold cap; the position goes flat and must re-trigger.
+    """
+    funding = ctx["funding"]
+    threshold = float(params["threshold"])
+    hold = int(params["hold_bars"])
+    impulse = np.zeros_like(close)
+    crowded = np.abs(funding) > threshold
+    # Fire only on the first bar of a crowded stretch so the hold cap is real.
+    prev = np.zeros_like(crowded)
+    prev[1:] = crowded[:-1]
+    fresh = crowded & ~prev
+    impulse[fresh] = -np.sign(funding[fresh]) * sizing["name_cap"]
+    # Non-crypto funding is zero, so those columns never fire.
+    held = _hold_impulses(impulse, hold)
+    return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_grid_dca(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Fixed-fraction scale-in around a mean. Deeper dips do not buy more than two clips.
+
+    This is not martingale. Each clip is `max_weight / 2`, and the sum is clipped
+    at `max_weight`. A loss streak is not an input.
+    """
+    window = int(params["window"])
+    max_weight = float(min(params["max_weight"], sizing["name_cap"]))
+    mu = rolling_mean(close, window)
+    sd = rolling_std(close, window)
+    z = np.nan_to_num((close - mu) / np.maximum(sd, 1e-12), nan=0.0)
+    weights = np.zeros_like(close)
+    clip = max_weight / 2.0
+    weights[z <= -1.0] = clip
+    weights[z <= -2.0] = max_weight
+    weights[z >= 1.0] = -clip
+    weights[z >= 2.0] = -max_weight
+    # A 10-sigma move stays at the same clip. The thresholds above already saturate.
+    weights = np.clip(weights, -max_weight, max_weight)
+    return _finish(weights, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+def sig_social(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Trade a credibility-weighted social spike and drop it within 1–3 hours.
+
+    The feature is a volatility/regime impulse, not a position to warehouse.
+    Event-study tables elsewhere check that the signed edge is a 1-hour effect.
+    """
+    del close
+    sentiment = ctx["sentiment"]
+    intensity = ctx["intensity"]
+    hold = int(params["hold_bars"])
+    threshold = float(params["threshold"])
+    impulse = np.zeros_like(sentiment)
+    fired = (np.abs(sentiment) >= threshold) & (intensity >= 1.0)
+    prev = np.zeros_like(fired)
+    prev[1:] = fired[:-1]
+    fresh = fired & ~prev
+    impulse[fresh] = np.sign(sentiment[fresh]) * sizing["name_cap"] * 0.5
+    held = _hold_impulses(impulse, hold)
+    return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
+DISPATCH = {
+    "trend": sig_trend,
+    "mean_reversion": sig_mean_reversion,
+    "momentum": sig_momentum,
+    "pairs": sig_pairs,
+    "lead_lag": sig_lead_lag,
+    "opening_range_breakout": sig_opening_range_clean,
+    "scheduled_event": sig_scheduled_event,
+    "funding_carry": sig_funding,
+    "grid_dca": sig_grid_dca,
+    "social_spike": sig_social,
+}
+
+
+@dataclass
+class SignalContext:
+    """Arrays the signal functions read. All of them are causal when sliced to t."""
+
+    symbols: list[str]
+    high: np.ndarray
+    low: np.ndarray
+    hour_utc: np.ndarray
+    ny_hour: np.ndarray
+    ny_date: np.ndarray
+    utc_date: np.ndarray
+    funding: np.ndarray
+    sentiment: np.ndarray
+    intensity: np.ndarray
+
+    def as_dict(self) -> dict:
+        return {
+            "symbols": self.symbols,
+            "high": self.high,
+            "low": self.low,
+            "hour_utc": self.hour_utc,
+            "ny_hour": self.ny_hour,
+            "ny_date": self.ny_date,
+            "utc_date": self.utc_date,
+            "funding": self.funding,
+            "sentiment": self.sentiment,
+            "intensity": self.intensity,
+        }
+
+
+def compute_signal(
+    strategy_type: str,
+    params: dict,
+    sizing: dict,
+    risk: dict,
+    close: np.ndarray,
+    hours: np.ndarray,
+    asset_classes: list[str],
+    ctx: SignalContext,
+    global_limits: dict,
+) -> np.ndarray:
+    """Family signal, then the sizing gene, then the risk gene.
+
+    `risk_budget` and `gross_cap` only shrink risk. A gene cannot lever the book
+    or loosen the global stop, name, or gross ceilings.
+    """
+    params = repair(strategy_type, params, close.shape[1])
+    sizing = repair_sizing(sizing, global_limits)
+    risk = repair_risk(risk, global_limits)
+    applied = dict(sizing)
+    applied["gross_cap"] = float(risk["gross_cap"])
+    raw = DISPATCH[strategy_type](close, hours, asset_classes, params, ctx.as_dict(), applied)
+    raw = raw * float(applied["risk_budget"])
+    name_cap = float(applied["name_cap"])
+    return cap_gross(np.clip(raw, -name_cap, name_cap), float(risk["gross_cap"]))

@@ -1,0 +1,525 @@
+"""Desk: research result plus a paper book that does not get capital until the gates open."""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+
+from nexttrade.broker import BookPair
+from nexttrade.config import Settings, load_settings
+from nexttrade.data.synthetic import DEMO_END, SyntheticTape
+from nexttrade.evaluation.costs import cost_for
+from nexttrade.evaluation.research import ResearchResult, benchmark_block, global_limits, run_research
+from nexttrade.evolution import evolve
+from nexttrade.monitor import ResourceMonitor
+from nexttrade.risk import RiskManager
+from nexttrade.sentiment import TwitterAdapter
+
+UTC = timezone.utc
+
+
+def _finite(value):
+    if isinstance(value, dict):
+        return {str(k): _finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return [_finite(v) for v in value.tolist()]
+    if isinstance(value, (np.floating, float)):
+        number = float(value)
+        if math.isnan(number) or math.isinf(number):
+            return None
+        return number
+    if isinstance(value, (np.integer, int)) and not isinstance(value, bool):
+        return int(value)
+    if isinstance(value, np.bool_):
+        return bool(value)
+    return value
+
+
+class Desk:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or load_settings()
+        self.lock = threading.Lock()
+        self.monitor = ResourceMonitor()
+        self.twitter = TwitterAdapter(
+            bearer_token="" if self.settings.mode == "demo" else self.settings.twitter_bearer_token,
+            daily_reads=self.settings.twitter_daily_reads,
+            per_minute=self.settings.twitter_per_minute,
+            max_results=self.settings.twitter_max_results,
+        )
+        self.warnings: list[str] = [
+            "Demo prices, posts, and fills are simulated. This is not a track record.",
+            "The 2%/day line is a stretch, not a success criterion and not an input to sizing.",
+            "Live trading, deposits, and withdrawals are hard-disabled.",
+        ]
+        self.risk = RiskManager(
+            daily_loss_limit=self.settings.daily_loss_limit,
+            sleeve_loss_limit=self.settings.sleeve_loss_limit,
+            stop_loss_pct=self.settings.stop_loss_pct,
+        )
+        self.funded = BookPair.start(self.settings.initial_equity, self.settings.sleeve_profit_share)
+        self.result: ResearchResult | None = None
+        self.tape: SyntheticTape | None = None
+        self.cursor = 0
+        self.live_ticks = 0
+        self.boot_ms = 0.0
+        self._evolved_live = 0
+
+    def bootstrap(self) -> None:
+        started = time.perf_counter()
+        settings = self.settings
+        history = settings.resolved_history_days() * settings.bars_per_day
+        extra = 36
+        if settings.mode == "paper":
+            self.warnings.append(
+                "Paper mode still simulates fills. Public data is used when a fetch succeeds; "
+                "otherwise the desk falls back to the demo tape."
+            )
+        self.tape = SyntheticTape(history + extra, seed=settings.seed, end=DEMO_END)
+        research_market = self.tape.market.prefix(history)
+        self.result = run_research(research_market, settings)
+        self.cursor = history
+        self.monitor.bars = history
+        self.boot_ms = (time.perf_counter() - started) * 1000.0
+        self._sync_funded_targets()
+
+    def _prices(self) -> dict[str, float]:
+        assert self.tape is not None
+        bar = min(self.cursor, self.tape.market.n) - 1
+        close = self.tape.market.close[bar]
+        return {symbol: float(close[i]) for i, symbol in enumerate(self.tape.market.symbols)}
+
+    def _sync_funded_targets(self) -> None:
+        """Funded book stays in cash unless a strategy cleared every gate."""
+        assert self.result is not None
+        if self.result.funded_count <= 0:
+            return
+        prices = self._prices()
+        costs = {symbol: cost_for(asset_class) for symbol, asset_class in zip(self.result.market.symbols, self.result.market.asset_classes)}
+        core_targets: dict[str, float] = {}
+        sleeve_targets: dict[str, float] = {}
+        equity_core = self.funded.core.equity(prices)
+        equity_sleeve = self.funded.sleeve.equity(prices)
+        for view in self.result.strategies:
+            if not view.funded:
+                continue
+            # Research allocation is a weight on that book. Funded uses the same
+            # shape only after the gate, and still passes through the sizer caps.
+            row = self.result.core_weights[-1] if view.genome.book == "core" else self.result.sleeve_weights[-1]
+            book_equity = equity_core if view.genome.book == "core" else equity_sleeve
+            targets = core_targets if view.genome.book == "core" else sleeve_targets
+            for i, symbol in enumerate(self.result.market.symbols):
+                targets[symbol] = targets.get(symbol, 0.0) + float(row[i]) * book_equity
+        if self.risk.allow_core():
+            realized = self.funded.core.rebalance(core_targets, prices, costs, reason="gated_allocation")
+            self.funded.note_realized(realized)
+        if self.risk.allow_sleeve() and equity_sleeve > 1:
+            self.funded.sleeve.rebalance(sleeve_targets, prices, costs, reason="gated_allocation")
+
+    def step(self) -> None:
+        if self.tape is None or self.result is None:
+            return
+        if self.cursor >= self.tape.market.n:
+            return
+        full = self.tape.market
+        prev = full.close[self.cursor - 1]
+        price = full.close[self.cursor]
+        asset_ret = price / np.maximum(prev, 1e-12) - 1.0
+        core_w = self.result.core_weights[-1]
+        sleeve_w = self.result.sleeve_weights[-1]
+        costs = np.array([cost_for(name).one_way for name in full.asset_classes])
+        core_ret = float(np.sum(core_w * asset_ret) - np.sum(np.abs(core_w) * 0.0))
+        # Frozen weights: no extra turnover cost on a carry-forward bar.
+        sleeve_ret = float(np.sum(sleeve_w * asset_ret))
+        del costs
+        last_total = float(self.result.total_path[-1])
+        last_core = float(self.result.core_path[-1])
+        last_sleeve = float(self.result.sleeve_path[-1])
+        new_core = last_core * (1.0 + core_ret)
+        new_sleeve = last_sleeve * (1.0 + sleeve_ret)
+        self.result.total_path = np.append(self.result.total_path, new_core + new_sleeve)
+        self.result.core_path = np.append(self.result.core_path, new_core)
+        self.result.sleeve_path = np.append(self.result.sleeve_path, new_sleeve)
+        self.cursor += 1
+        self.live_ticks += 1
+        self.monitor.bars += 1
+        point = self.result.curve[-1]
+        stamp = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(hours=int(full.hour_index[self.cursor - 1]))
+        day = stamp.date().isoformat()
+        weekdays = 0
+        # Stretch keeps compounding only on NY weekdays, matching the 252-day definition.
+        if int(full.weekday[self.cursor - 1]) < 5 and (len(self.result.curve) == 1 or self.result.curve[-1]["t"] != day):
+            prior = [p for p in self.result.curve if p["t"] != day]
+            # weekday count is already baked into the historical stretch; add one when the date rolls onto a weekday
+            weekdays = 1 if prior and prior[-1]["t"] != day else 0
+        stretch = point["stretch"]
+        if weekdays:
+            stretch = float(stretch * (1.0 + self.settings.target_daily_return))
+        updated = {
+            "t": day,
+            "research": float(new_core + new_sleeve),
+            "funded": float(self.funded.core.equity(self._prices()) + self.funded.sleeve.equity(self._prices())),
+            "stretch": stretch,
+            "holdout": False,
+            "live": True,
+        }
+        if point["t"] == day and point.get("live"):
+            self.result.curve[-1] = updated
+        elif point["t"] == day and not point.get("live"):
+            updated["stretch"] = point["stretch"]
+            updated["live"] = True
+            self.result.curve[-1] = updated
+        else:
+            self.result.curve.append(updated)
+        if self.live_ticks % max(self.settings.demo_evolve_every_bars, 1) == 0:
+            self._evolve_display_only()
+        self._mark_risk()
+
+    def _evolve_display_only(self) -> None:
+        """New trials are logged. They do not receive capital and do not touch the holdout decision."""
+        assert self.result is not None
+        from nexttrade.evolution import IdFactory
+
+        rng = np.random.default_rng(self.settings.seed + 1000 + self.live_ticks)
+        ids = IdFactory()
+        # Continue ids past the births already recorded so labels don't collide.
+        ids._n = self.result.trials.n_trials
+        fitness = {view.genome.id: view.fitness for view in self.result.strategies}
+        step = evolve(
+            rng,
+            self.result.population,
+            fitness,
+            generation=len(self.result.generations),
+            ids=ids,
+            global_limits=global_limits(self.settings),
+            n_assets=self.result.market.n_assets,
+            log=self.result.trials,
+            bar=self.cursor,
+        )
+        self.result.population = step.population
+        self.result.generations.append(
+            {
+                "generation": step.generation,
+                "best_fitness": max(fitness.values(), default=-1),
+                "median_fitness": float(np.median(list(fitness.values()))) if fitness else -1,
+                "n": len(step.population),
+                "born": len(step.born_ids),
+                "culled": len(step.culled_ids),
+                "live": True,
+            }
+        )
+        self._evolved_live += 1
+        self.warnings_live = (
+            "Live births are new trials. Funding stays frozen: the holdout was already used."
+        )
+
+    def _mark_risk(self) -> None:
+        prices = self._prices()
+        assert self.tape is not None
+        stamp = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(hours=int(self.tape.market.hour_index[self.cursor - 1]))
+        day = stamp.date().isoformat()
+        self.risk.on_new_day(day, self.funded.core.equity(prices), self.funded.sleeve.equity(prices))
+        if self.risk.trip_core(self.funded.core.equity(prices)):
+            costs = {s: cost_for(c) for s, c in zip(self.tape.market.symbols, self.tape.market.asset_classes)}
+            self.funded.core.halted = True
+            self.funded.core.flatten(prices, costs, reason="daily_loss_kill")
+        if self.risk.trip_sleeve(self.funded.sleeve.equity(prices)):
+            costs = {s: cost_for(c) for s, c in zip(self.tape.market.symbols, self.tape.market.asset_classes)}
+            self.funded.sleeve.halted = True
+            self.funded.sleeve.flatten(prices, costs, reason="sleeve_halt")
+
+    def manual_kill(self) -> None:
+        self.risk.halt_manual()
+        if self.tape is None:
+            return
+        prices = self._prices()
+        costs = {s: cost_for(c) for s, c in zip(self.tape.market.symbols, self.tape.market.asset_classes)}
+        self.funded.core.halted = True
+        self.funded.sleeve.halted = True
+        self.funded.core.flatten(prices, costs, reason="manual_kill")
+        self.funded.sleeve.flatten(prices, costs, reason="manual_kill")
+
+    def manual_resume(self) -> None:
+        self.risk.resume_manual()
+        self.funded.core.halted = self.risk.core_killed
+        self.funded.sleeve.halted = self.risk.sleeve_halted
+
+    def set_power(self, level: str) -> None:
+        self.settings.power_level = level
+
+    def snapshot(self) -> dict:
+        if self.result is None or self.tape is None:
+            return {"ready": False}
+        result = self.result
+        bench = benchmark_block(result.daily_returns, self.settings)
+        prices = self._prices()
+        funded_core = self.funded.core.equity(prices)
+        funded_sleeve = self.funded.sleeve.equity(prices)
+        research_total = float(result.total_path[-1])
+        research_core = float(result.core_path[-1])
+        research_sleeve = float(result.sleeve_path[-1])
+        strategies = []
+        for view in result.strategies:
+            genome = view.genome
+            pf = view.profit_factor
+            strategies.append(
+                {
+                    "id": genome.id,
+                    "type": genome.strategy_type,
+                    "label": _family(genome.strategy_type),
+                    "book": genome.book,
+                    "generation": genome.generation,
+                    "parents": list(genome.parent_ids),
+                    "params": genome.params,
+                    "sizing": genome.sizing,
+                    "risk": genome.risk,
+                    "eligible": view.eligible,
+                    "fitness": view.fitness,
+                    "allocation_research": view.allocation_research,
+                    "allocation_funded": view.allocation_research if view.funded else 0.0,
+                    "oos_sharpe": view.oos_sharpe,
+                    "is_sharpe": view.is_sharpe,
+                    "deflated_sharpe": view.dsr,
+                    "max_drawdown": view.max_drawdown,
+                    "win_rate": view.win_rate,
+                    "profit_factor": None if not math.isfinite(pf) else pf,
+                    "stretch_touch_rate": view.hit_rate,
+                    "n_days": view.n_days,
+                    "n_trades": view.n_trades,
+                    "holdout_sharpe": view.holdout_sharpe,
+                    "funded": view.funded,
+                    "reasons": view.reasons,
+                    "spark": view.spark,
+                }
+            )
+        power = self.settings.power()
+        payload = {
+            "ready": True,
+            "mode": self.settings.mode,
+            "live_trading": "hard_disabled",
+            "demo_time": (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(hours=int(self.tape.market.hour_index[self.cursor - 1]))).isoformat(),
+            "wall_time": datetime.now(UTC).isoformat(),
+            "warnings": self.warnings,
+            "power": {
+                "level": power,
+                "mode": self.settings.power_level,
+                "population": self.settings.resolved_population(),
+                "poll_seconds": self.settings.demo_poll_s if self.settings.mode == "demo" else 30,
+            },
+            "benchmark": {**bench, "daily_returns": result.daily_returns.tolist()},
+            "gates": {
+                "pbo": result.pbo,
+                "pbo_max": self.settings.pbo_max,
+                "dsr_min": self.settings.dsr_min,
+                "n_trials": result.trials.n_trials,
+                "holdout_days": self.settings.holdout_days,
+                "funded_count": result.funded_count,
+                "population_reasons": result.population_reasons,
+                "frozen": True,
+                "note": "Funding is decided once, after the untouched holdout. New live trials do not reopen it.",
+            },
+            "equity": {
+                "research_total": research_total,
+                "funded_total": funded_core + funded_sleeve,
+                "research_core": research_core,
+                "research_sleeve": research_sleeve,
+                "funded_core": funded_core,
+                "funded_sleeve": funded_sleeve,
+                "funded_cash": self.funded.core.cash + self.funded.sleeve.cash,
+                "initial": self.settings.initial_equity,
+                "research_return": research_total / self.settings.initial_equity - 1.0,
+                "curve": result.curve,
+            },
+            "strategies": strategies,
+            "generations": result.generations,
+            "anomalies": result.anomalies[-12:],
+            "sentiment": list(reversed(result.feed[-18:])),
+            "event_study": result.event_study,
+            "sources": result.sources,
+            "positions_research": _positions(result, prices, research_core, research_sleeve),
+            "positions_funded": _funded_positions(self.funded, prices),
+            "trades": _research_trades(result) + _funded_trades(self.funded),
+            "risk": {
+                "kill_switch": self.risk.core_killed or self.risk.manual_halt,
+                "kill_reason": self.risk.kill_reason,
+                "manual_halt": self.risk.manual_halt,
+                "daily_loss_limit": self.settings.daily_loss_limit,
+                "daily_loss_used": max(0.0, -self.risk.core_day_return(funded_core)),
+                "gross_limit": self.settings.max_gross_pct,
+                "max_position": self.settings.max_position_pct,
+                "stop_loss": self.settings.stop_loss_pct,
+                "sleeve_share": self.settings.sleeve_profit_share,
+                "sleeve_equity": funded_sleeve,
+                "skimmed_total": self.funded.skimmed_total,
+                "leverage_cap": 1.0,
+                "events": list(self.risk.events),
+                "note": "Gross exposure stays at or under 1x. Genes cannot loosen the global stop, name cap, or gross cap. No martingale.",
+            },
+            "resources": self.monitor.snapshot(
+                self.settings.llm_enabled,
+                self.settings.llm_daily_budget_usd,
+                self.settings.twitter_daily_reads,
+            ),
+            "correlation": _correlation(result.market),
+            "markets": _markets(self.tape.market, self.cursor - 1),
+            "trials_total": result.trials.n_trials,
+            "generation": result.generations[-1]["generation"] if result.generations else 0,
+            "boot_ms": self.boot_ms,
+            "venues": sorted(set(result.market.venues)),
+        }
+        payload["resources"]["twitter_reads"] = self.twitter.budget.used_today
+        return _finite(payload)
+
+
+def _family(name: str) -> str:
+    from nexttrade.strategies import FAMILY_LABELS
+
+    return FAMILY_LABELS.get(name, name)
+
+
+def _positions(result: ResearchResult, prices: dict[str, float], core_equity: float, sleeve_equity: float) -> list[dict]:
+    rows = []
+    for book, weights, equity in (
+        ("core", result.core_weights[-1], core_equity),
+        ("sleeve", result.sleeve_weights[-1], sleeve_equity),
+    ):
+        for i, symbol in enumerate(result.market.symbols):
+            weight = float(weights[i])
+            if abs(weight) < 0.004 or equity <= 0:
+                continue
+            price = prices.get(symbol, float(result.market.close[-1, i]))
+            notional = weight * equity
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "book": book,
+                    "weight": weight,
+                    "notional": notional,
+                    "price": price,
+                    "qty": notional / price if price else 0.0,
+                    "source": "research",
+                }
+            )
+    rows.sort(key=lambda row: abs(row["notional"]), reverse=True)
+    return rows
+
+
+def _funded_positions(books: BookPair, prices: dict[str, float]) -> list[dict]:
+    rows = []
+    for broker in (books.core, books.sleeve):
+        for symbol, pos in broker.positions.items():
+            price = prices.get(symbol, pos.avg_price)
+            notional = pos.qty * price
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "book": broker.book,
+                    "qty": pos.qty,
+                    "avg_price": pos.avg_price,
+                    "price": price,
+                    "notional": notional,
+                    "upl": (price - pos.avg_price) * pos.qty,
+                    "source": "funded",
+                }
+            )
+    return rows
+
+
+def _research_trades(result: ResearchResult) -> list[dict]:
+    weights = result.core_weights
+    if weights.shape[0] < 2:
+        return []
+    symbols = result.market.symbols
+    equity = float(result.core_path[-1])
+    rows = []
+    start = max(1, weights.shape[0] - 24 * 8)
+    for t in range(weights.shape[0] - 1, start, -1):
+        delta = weights[t] - weights[t - 1]
+        for i, change in enumerate(delta):
+            if abs(change) < 0.01:
+                continue
+            price = float(result.market.close[t, i])
+            rows.append(
+                {
+                    "time": result.curve[min(len(result.curve) - 1, t // 24)].get("t", ""),
+                    "symbol": symbols[i],
+                    "book": "research",
+                    "side": "buy" if change > 0 else "sell",
+                    "weight_change": float(change),
+                    "price": price,
+                    "notional": float(change * equity),
+                    "reason": "walk-forward",
+                }
+            )
+            if len(rows) >= 24:
+                return rows
+    return rows
+
+
+def _funded_trades(books: BookPair) -> list[dict]:
+    rows = []
+    for broker in (books.core, books.sleeve):
+        for fill in list(broker.fills)[-12:]:
+            rows.append(
+                {
+                    "symbol": fill.symbol,
+                    "book": fill.book,
+                    "side": fill.side,
+                    "qty": fill.qty,
+                    "price": fill.price,
+                    "fee": fill.fee,
+                    "reason": fill.reason,
+                    "source": "funded",
+                }
+            )
+    return rows
+
+
+def _correlation(market) -> dict:
+    close = market.close
+    if close.shape[0] < 48:
+        return {"symbols": market.symbols, "matrix": np.eye(len(market.symbols)).tolist()}
+    step = 24
+    sampled = close[step - 1 :: step]
+    rets = sampled[1:] / np.maximum(sampled[:-1], 1e-12) - 1.0
+    tail = rets[-30:]
+    if tail.shape[0] < 5:
+        return {"symbols": market.symbols, "matrix": np.eye(len(market.symbols)).tolist()}
+    corr = np.corrcoef(tail.T)
+    corr = np.nan_to_num(corr, nan=0.0)
+    return {"symbols": market.symbols, "matrix": corr.round(2).tolist()}
+
+
+def _markets(market, bar: int) -> list[dict]:
+    rows = []
+    prev = max(0, bar - 24)
+    for i, symbol in enumerate(market.symbols):
+        price = float(market.close[bar, i])
+        base = float(market.close[prev, i])
+        change = price / base - 1.0 if base else 0.0
+        window = market.close[max(0, bar - 23) : bar + 1, i]
+        vol = float(np.std(np.diff(np.log(np.maximum(window, 1e-8))))) if window.size > 2 else 0.0
+        if vol > 0.012:
+            regime = "stress"
+        elif abs(change) > 0.01:
+            regime = "trend"
+        else:
+            regime = "chop"
+        rows.append(
+            {
+                "symbol": symbol,
+                "name": market.names[i],
+                "class": market.asset_classes[i],
+                "venue": market.venues[i],
+                "reputable": True,
+                "price": price,
+                "change_24h": change,
+                "regime": regime,
+            }
+        )
+    return rows
