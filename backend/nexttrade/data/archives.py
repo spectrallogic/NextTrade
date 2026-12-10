@@ -113,16 +113,34 @@ def parse_gdelt_day(text: str, file_date: str) -> list[dict]:
     return kept
 
 
+def holdout_gdelt_dates() -> list[str]:
+    """Thursday files, three days after each round-5 file. Never requested in that run."""
+    day = datetime(2016, 1, 7)
+    stop = datetime(2026, 12, 3)
+    out = []
+    while day <= stop:
+        out.append(day.strftime("%Y%m%d"))
+        day += timedelta(days=7)
+    return out
+
+
 def load_gdelt_weekly() -> tuple[list[dict], str]:
-    dates = weekly_gdelt_dates()
-    GDELT_DIR.mkdir(parents=True, exist_ok=True)
-    missing = [day for day in dates if not (GDELT_DIR / f"{day}.json").exists()]
+    return _load_gdelt_dates(weekly_gdelt_dates(), GDELT_DIR)
+
+
+def load_gdelt_holdout() -> tuple[list[dict], str]:
+    return _load_gdelt_dates(holdout_gdelt_dates(), Path("data/cache/gdelt_holdout"))
+
+
+def _load_gdelt_dates(dates: list[str], folder: Path) -> tuple[list[dict], str]:
+    folder.mkdir(parents=True, exist_ok=True)
+    missing = [day for day in dates if not (folder / f"{day}.json").exists()]
     if missing:
-        _fetch_gdelt_days(missing)
+        _fetch_gdelt_days(missing, folder)
     items: list[dict] = []
     have = 0
     for day in dates:
-        path = GDELT_DIR / f"{day}.json"
+        path = folder / f"{day}.json"
         if not path.exists():
             continue
         have += 1
@@ -133,12 +151,15 @@ def load_gdelt_weekly() -> tuple[list[dict], str]:
     return items, f"files_{have}_of_{len(dates)}"
 
 
-def _fetch_gdelt_days(days: list[str]) -> None:
+def _fetch_gdelt_days(days: list[str], folder: Path | None = None) -> None:
     import httpx
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
+    folder = GDELT_DIR if folder is None else folder
+    folder.mkdir(parents=True, exist_ok=True)
+
     def one(day: str) -> None:
-        path = GDELT_DIR / f"{day}.json"
+        path = folder / f"{day}.json"
         url = f"https://data.gdeltproject.org/events/{day}.export.CSV.zip"
         for attempt in range(3):
             try:

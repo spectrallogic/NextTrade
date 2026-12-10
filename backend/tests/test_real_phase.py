@@ -443,6 +443,67 @@ def test_contrarian_fades_and_confirmation_is_costed():
     assert report["costed_fade_1"] < report["fade_mean_1"]
 
 
+def test_holdout_dates_were_not_in_the_round5_grid():
+    from nexttrade.data.archives import holdout_gdelt_dates, weekly_gdelt_dates
+
+    weekly = set(weekly_gdelt_dates())
+    holdout = holdout_gdelt_dates()
+    assert holdout
+    assert weekly.isdisjoint(holdout)
+    assert holdout[0] == "20160107"
+
+
+def test_costed_fade_uses_two_costs_and_newey_west_rejects_a_flat_series():
+    from nexttrade.evaluation.fade_holdout import compound_return, newey_west_t
+
+    close = np.array([[100.0], [110.0], [121.0]])
+    assert abs(compound_return(close, 0, 2, 0) - 0.21) < 1e-9
+    assert newey_west_t(np.zeros(30), 4) is None
+    series = np.array([0.01, -0.01] * 20)
+    stat = newey_west_t(series, 4)
+    assert stat is not None and abs(stat) < 1.0
+
+
+def test_h4_does_not_fund_when_the_mean_is_negative():
+    from nexttrade.data import Market
+    from nexttrade.evaluation.fade_holdout import evaluate_fade_holdout
+
+    n = 40
+    close = np.linspace(100, 140, n)[:, None]
+    dates = np.array([20160101 + i for i in range(n)])
+    market = Market(
+        symbols=["TSLA"],
+        names=["Tesla"],
+        asset_classes=["equity"],
+        venues=["yahoo"],
+        hour_index=np.arange(n) * 24,
+        open=close,
+        high=close,
+        low=close,
+        close=close,
+        volume=np.ones_like(close),
+        prints=np.ones_like(close),
+        imbalance=np.zeros_like(close),
+        funding=np.zeros_like(close),
+    )
+    market.utc_date = dates
+    items = [
+        {
+            "seen": "2016-01-01T12:00:00+00:00",
+            "title": "TESLA",
+            "url": "http://example.test/t",
+            "source": "gdelt_export",
+            "symbols": ["TSLA"],
+            "polarity": 1.0,
+            "hype": False,
+        }
+    ]
+    report = evaluate_fade_holdout(market, items=items)
+    assert report["funded"] is False
+    assert report["sleeve"] == "report-only"
+    assert report["h4"]["stat_pass"] is False
+
+
 def test_pbo_collapses_clones_and_flat_paths():
     from nexttrade.evaluation.metrics import collapse_candidate_paths
 
