@@ -204,6 +204,13 @@ export type Snapshot = {
     intraday_crypto?: IntradayBook;
     intraday_equity?: IntradayBook;
     intraday_crypto_15m?: IntradayBook;
+    fresh_ideas?: {
+      ran?: boolean;
+      names?: number;
+      sleeve?: string;
+      pbo?: number | null;
+      hypotheses?: { name: string; n: number; costed_mean: number | null; newey_west_t: number | null; holm: boolean; stat_pass: boolean; sleeve: string }[];
+    };
     fade_holdout?: {
       ran?: boolean;
       sleeve?: string;

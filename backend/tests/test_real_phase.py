@@ -443,6 +443,45 @@ def test_contrarian_fades_and_confirmation_is_costed():
     assert report["costed_fade_1"] < report["fade_mean_1"]
 
 
+def test_fresh_slice_excludes_focus_names_and_does_not_fund_a_short_sample():
+    from nexttrade.data import Market
+    from nexttrade.evaluation.fresh_ideas import evaluate_fresh_ideas, holdout_names
+
+    symbols = ["NVDA", "QCOM", "AAPL", "GLD"]
+    classes = ["equity", "equity", "equity", "etf"]
+    assert holdout_names(symbols, classes) == [1]
+    n = 30
+    close = np.linspace(50, 40, n)
+    panel = np.column_stack([close, close])
+    dates = np.array([20180102 + i for i in range(n)])
+    market = Market(
+        symbols=["QCOM", "V"],
+        names=["Q", "V"],
+        asset_classes=["equity", "equity"],
+        venues=["yahoo", "yahoo"],
+        hour_index=np.arange(n) * 24,
+        open=panel,
+        high=panel,
+        low=panel,
+        close=panel,
+        volume=np.ones_like(panel) * 1000,
+        prints=np.ones_like(panel),
+        imbalance=np.zeros_like(panel),
+        funding=np.zeros_like(panel),
+    )
+    market.utc_date = dates
+    market.weekday = np.array([i % 7 for i in range(n)])
+    report = evaluate_fresh_ideas(market)
+    assert report["sleeve"] == "report-only"
+    assert all(row["funded"] is False for row in report["hypotheses"])
+
+
+def test_holm_stops_at_the_first_failure():
+    from nexttrade.evaluation.fresh_ideas import _holm
+
+    assert _holm([0.01, 0.04, 0.2, 0.5]) == [True, False, False, False]
+
+
 def test_holdout_dates_were_not_in_the_round5_grid():
     from nexttrade.data.archives import holdout_gdelt_dates, weekly_gdelt_dates
 

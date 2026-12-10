@@ -238,6 +238,9 @@ function Milestones({ data }: { data: Snapshot }) {
         {data.universe?.fade_holdout?.ran
           ? ` Held-out H4 costed 24-day ${signedPct(data.universe.fade_holdout.h4?.costed_mean, 3)} (n=${data.universe.fade_holdout.h4?.n_nonoverlapping}, t=${num(data.universe.fade_holdout.h4?.newey_west_t)}), H5 ${signedPct(data.universe.fade_holdout.h5?.costed_mean, 3)}. Sleeve ${data.universe.fade_holdout.sleeve}.`
           : ""}
+        {data.universe?.fresh_ideas?.ran
+          ? ` Fresh ideas on ${data.universe.fresh_ideas.names} names: ${(data.universe.fresh_ideas.hypotheses || []).map((row) => `${row.name} ${signedPct(row.costed_mean, 3)} t=${num(row.newey_west_t)} ${row.sleeve}`).join("; ")}.`
+          : ""}
       </p>
     </section>
   );

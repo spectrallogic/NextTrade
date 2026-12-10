@@ -103,6 +103,9 @@ class Desk:
         from nexttrade.evaluation.fade_holdout import evaluate_fade_holdout
 
         meta["fade_holdout"] = evaluate_fade_holdout(market)
+        from nexttrade.evaluation.fresh_ideas import evaluate_fresh_ideas
+
+        meta["fresh_ideas"] = evaluate_fresh_ideas(market)
         self.settings = apply_real_window(self.settings, market.n)
         self.meta = meta
         self.warnings = [
