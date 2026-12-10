@@ -12,6 +12,12 @@ from nexttrade.config import load_settings
 from nexttrade.engine import Desk, os_github_actions
 
 
+def _round_or_none(value, digits: int = 6):
+    if value is None:
+        return None
+    return round(float(value), digits)
+
+
 def main() -> None:
     os.environ.setdefault("NEXTTRADE_MODE", "real")
     settings = load_settings()
@@ -38,7 +44,8 @@ def main() -> None:
         "intraday_crypto_mean_daily={intra_mean} intraday_days={intra_days} intraday_funded={intra_funded} "
         "equity_hourly_mean_daily={eq_mean} equity_hourly_days={eq_days} equity_hourly_funded={eq_funded} "
         "crypto_15m_mean_daily={m_mean} crypto_15m_days={m_days} crypto_15m_funded={m_funded} "
-        "news_headlines={news_n} news_events={news_events} news_embedding={news_model}".format(
+        "news_headlines={news_n} news_events={news_events} news_embedding={news_model} "
+        "pbo={pbo} fade_n={fade_n} fade_costed_1={fade_1} fade_5={fade_5} fade_24={fade_24}".format(
             seed=desk.settings.seed,
             symbols=universe.get("symbols"),
             bars=universe.get("bars"),
@@ -64,6 +71,11 @@ def main() -> None:
             news_n=news.get("headline_count"),
             news_events=news.get("event_count"),
             news_model=news.get("embedding"),
+            pbo=None if (report.get("gates") or {}).get("pbo") is None else round(float(report["gates"]["pbo"]), 3),
+            fade_n=(news.get("confirmation") or {}).get("n"),
+            fade_1=_round_or_none((news.get("confirmation") or {}).get("costed_fade_1")),
+            fade_5=_round_or_none((news.get("confirmation") or {}).get("fade_mean_5")),
+            fade_24=_round_or_none((news.get("confirmation") or {}).get("fade_mean_24")),
         )
     )
     models = report.get("model_comparison") or {}

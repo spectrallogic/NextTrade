@@ -6,7 +6,7 @@ This iteration adds data, not another model. The context gene and its gates are 
 
 - **GDELT DOC 2.0** artlist, one query every six seconds, about three months of coverage. A 429 is retried once after 15 seconds, then the rest of the GDELT pull stops. A non-JSON body is recorded and does not crash the book. RSS still scores.
 - **Yahoo Finance headline RSS** for the focus names, and the CoinDesk RSS feed.
-- Google News is not used. Its feed terms limit it to personal, non-commercial use.
+- Google News is not used. Its feed terms limit it to personal, non-commercial use. Reddit is not used. The contrarian test and the longer archives are in `docs/CONTRARIAN.md`.
 
 A headline dated on session D is first eligible on the next session in the panel. The backtest then holds that signal over the following bar, so it cannot earn D's own return. Polarity is the average of frozen **bge-small-en-v1.5** (MIT, anchor similarity) and **ProsusAI/finbert** (Apache-2.0) when both load. A lexicon is the fallback. Indirect edges copy the same sign onto the linked name: Elon/TSLA/DOGE, Nvidia/AMD/SMH, gold/GLD, oil/USO/XLE. The event-study columns (1, 5, and 24 bars) are a report. They do not pick the sign. Hype headlines do not get a news-spike trade.
 

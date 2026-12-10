@@ -277,6 +277,23 @@ def observations_for_tstat(
     return int(round(n_minus_1 + 1.0))
 
 
+def collapse_candidate_paths(columns: list[np.ndarray]) -> list[np.ndarray]:
+    """Drop exact duplicate paths and paths with no variance.
+
+    Pre-registered in docs/CONTRARIAN.md. Clones and flat books were padding
+    the CSCV median. This does not change the 0.20 threshold.
+    """
+    kept: list[np.ndarray] = []
+    for column in columns:
+        path = np.asarray(column, dtype=float).reshape(-1)
+        if float(np.std(path)) < 1e-12:
+            continue
+        if any(previous.shape == path.shape and np.allclose(previous, path) for previous in kept):
+            continue
+        kept.append(path)
+    return kept
+
+
 def pbo_cscv(returns: np.ndarray, blocks: int = 8) -> float | None:
     """Probability of backtest overfitting via combinatorially symmetric CV.
 

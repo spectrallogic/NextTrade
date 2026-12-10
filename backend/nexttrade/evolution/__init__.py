@@ -33,6 +33,7 @@ _PREFIX = {
     "grid_dca": "GD",
     "social_spike": "SOC",
     "news_spike": "NW",
+    "contrarian_news": "CN",
 }
 
 

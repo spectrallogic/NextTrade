@@ -17,6 +17,7 @@ sign of the trade is the polarity known at publication, not the forward return.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -33,6 +34,8 @@ from nexttrade.sentiment.scoring import Event
 
 UTC = timezone.utc
 CACHE = Path("data/cache/news_headlines.json")
+MOTIVE_PATH = Path(__file__).with_name("motive_sha256.txt")
+MOTIVE_END = datetime(2026, 12, 10, 23, 59, tzinfo=UTC)
 
 # Query, symbols the query is already about. link_post and STATIC_LINKS add the rest.
 QUERIES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -65,6 +68,32 @@ _NEG = (
     "slump", "fear",
 )
 _HYPE = ("to the moon", "guaranteed", "100x", "get rich", "can't lose", "moonshot")
+
+
+def motive_hashes() -> set[str]:
+    if not MOTIVE_PATH.exists():
+        return set()
+    return {line.strip() for line in MOTIVE_PATH.read_text(encoding="utf-8").splitlines() if line.strip()}
+
+
+def title_sha(title: str) -> str:
+    normalized = " ".join(title.lower().split())
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+def is_motive(item: dict) -> bool:
+    """True for the closed PR #4 Yahoo sample. See docs/CONTRARIAN.md."""
+    if title_sha(str(item.get("title") or "")) in motive_hashes():
+        return True
+    if str(item.get("source") or "") != "yahoo_rss":
+        return False
+    try:
+        seen = datetime.fromisoformat(str(item.get("seen") or ""))
+    except ValueError:
+        return False
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=UTC)
+    return seen <= MOTIVE_END
 
 
 def news_enabled() -> bool:
@@ -380,9 +409,62 @@ def headlines_to_events(items: list[dict], symbols: list[str], utc_dates: np.nda
     return events
 
 
+def confirmation_report(events: list[Event], close: np.ndarray, asset_classes: list[str]) -> dict:
+    """Pre-registered fade statistics. One position per entry bar and asset.
+
+    H1 is the costed 1-day fade. H2 and H3 are the 5-day and 24-day means
+    before costs. Horizons are measured from the entry bar.
+    """
+    from nexttrade.evaluation.costs import cost_for
+
+    grouped: dict[tuple[int, int], list[int]] = {}
+    for event in events:
+        grouped.setdefault((event.t, event.asset), []).append(event.direction)
+    fade = {1: [], 5: [], 24: []}
+    costed: list[float] = []
+    for (bar, asset), directions in grouped.items():
+        total = sum(directions)
+        if total == 0:
+            continue
+        sign = 1 if total > 0 else -1
+        faded = -sign
+        one_way = float(cost_for(asset_classes[asset]).one_way)
+        for horizon in (1, 5, 24):
+            nxt = bar + horizon
+            if nxt >= close.shape[0] or bar < 0:
+                continue
+            forward = close[nxt, asset] / max(float(close[bar, asset]), 1e-12) - 1.0
+            if abs(forward) >= 10.0:
+                forward = 0.0
+            fade[horizon].append(faded * float(forward))
+        if bar + 1 < close.shape[0] and bar >= 0:
+            forward = close[bar + 1, asset] / max(float(close[bar, asset]), 1e-12) - 1.0
+            if abs(forward) >= 10.0:
+                forward = 0.0
+            weight = faded * 0.05
+            costed.append(weight * float(forward) - 2.0 * one_way * abs(weight))
+
+    def mean(values: list[float]) -> float | None:
+        if not values:
+            return None
+        return float(sum(values) / len(values))
+
+    return {
+        "n": len(costed),
+        "costed_fade_1": mean(costed),
+        "fade_mean_1": mean(fade[1]),
+        "fade_mean_5": mean(fade[5]),
+        "fade_mean_24": mean(fade[24]),
+    }
+
+
 def attach_news(market) -> dict:
     """Write causal news events onto `market`. Safe to call when the network fails."""
+    from nexttrade.data.archives import load_archives
+
     items, info = load_headlines()
+    archives, archive_info = load_archives()
+    items = [item for item in list(items) + list(archives) if not is_motive(item)]
     if not items:
         return {
             "enabled": bool(info.get("enabled")),
@@ -391,13 +473,22 @@ def attach_news(market) -> dict:
             "embedding": info.get("embedding") or "off",
             "gdelt": info.get("gdelt"),
             "rss": info.get("rss"),
-            "note": "No headline tape. The news family stays flat.",
+            "archives": archive_info,
+            "note": "No confirmation headlines. The news families stay flat.",
         }
     events = headlines_to_events(items, market.symbols, market.utc_date)
     market.events = events
     dates = [item["seen"][:10] for item in items]
-    labels = {"gdelt": "GDELT", "yahoo_rss": "Yahoo headlines", "coindesk": "CoinDesk"}
+    labels = {
+        "gdelt": "GDELT",
+        "gdelt_export": "GDELT daily files",
+        "yahoo_rss": "Yahoo headlines",
+        "coindesk": "CoinDesk",
+        "edgar": "SEC 8-K",
+        "hn": "Hacker News",
+    }
     present = sorted({str(item.get("source") or "") for item in items})
+    report = confirmation_report(events, market.close, market.asset_classes)
     return {
         "enabled": True,
         "headline_count": len(items),
@@ -405,12 +496,15 @@ def attach_news(market) -> dict:
         "embedding": info.get("embedding"),
         "gdelt": info.get("gdelt"),
         "rss": info.get("rss"),
+        "archives": archive_info,
         "first": min(dates) if dates else "",
         "last": max(dates) if dates else "",
         "sources": ", ".join(labels.get(name, name) for name in present if name),
+        "confirmation": report,
         "note": (
             "A headline is tradable on the next session only. "
-            "Indirect links (Elon→TSLA/DOGE, Nvidia→AMD/SMH, gold↔GLD, oil↔USO/XLE) copy the same sign. "
-            "The event study does not choose the sign."
+            "The Yahoo sample through 2026-12-10 is excluded. "
+            "The contrarian family fades the sign for one bar. "
+            "The 5-day and 24-day columns do not choose the hold."
         ),
     }

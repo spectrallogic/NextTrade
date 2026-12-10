@@ -38,6 +38,7 @@ FAMILIES: tuple[str, ...] = (
     "grid_dca",
     "social_spike",
     "news_spike",
+    "contrarian_news",
 )
 
 CORE_TYPES = (
@@ -58,6 +59,7 @@ SLEEVE_TYPES = (
     "grid_dca",
     "social_spike",
     "news_spike",
+    "contrarian_news",
 )
 
 FAMILY_LABELS = {
@@ -76,6 +78,7 @@ FAMILY_LABELS = {
     "grid_dca": "Grid / fixed DCA",
     "social_spike": "Social spike (short hold)",
     "news_spike": "News spike (short hold)",
+    "contrarian_news": "Contrarian news (1 bar)",
 }
 
 # (low, high, kind). Highs on risk genes are ceilings; the global config can only tighten them.
@@ -149,6 +152,10 @@ PARAM_SPEC: dict[str, dict[str, tuple]] = {
         "threshold": (0.15, 0.8, "float"),
         "hold_bars": (1, 3, "int"),
     },
+    "contrarian_news": {
+        "threshold": (0.15, 0.8, "float"),
+        "hold_bars": (1, 1, "int"),
+    },
 }
 
 SIZING_SPEC = {
@@ -163,6 +170,7 @@ RISK_SPEC = {
 SHORT_HOLD_FAMILIES = {
     "social_spike": 3,
     "news_spike": 3,
+    "contrarian_news": 1,
     "scheduled_event": 3,
     "lead_lag": 4,
     "funding_carry": 8,
@@ -707,6 +715,29 @@ def sig_news(close, hours, classes, params, ctx, sizing) -> np.ndarray:
     return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
 
 
+def sig_contrarian(close, hours, classes, params, ctx, sizing) -> np.ndarray:
+    """Fade a news spike for one bar. The hold is not a gene.
+
+    Same hype filter as the follow-the-headline family. The sign is the only change.
+    Pre-registered in docs/CONTRARIAN.md. The 5-day and 24-day studies are not inputs.
+    """
+    del close
+    sentiment = ctx["sentiment"]
+    intensity = ctx["intensity"]
+    hype = ctx.get("hype")
+    if hype is None or np.shape(hype) != np.shape(sentiment):
+        hype = np.zeros_like(sentiment)
+    threshold = float(params["threshold"])
+    impulse = np.zeros_like(sentiment)
+    fired = (np.abs(sentiment) >= threshold) & (intensity >= 1.0) & (hype < 1.0)
+    prev = np.zeros_like(fired)
+    prev[1:] = fired[:-1]
+    fresh = fired & ~prev
+    impulse[fresh] = -np.sign(sentiment[fresh]) * sizing["name_cap"] * 0.5
+    held = _hold_impulses(impulse, 1)
+    return _finish(held, hours, classes, sizing["name_cap"], sizing["gross_cap"])
+
+
 def sig_context(close, hours, classes, params, ctx, sizing) -> np.ndarray:
     """Trade a causal next-period forecast. Flat when no model was attached."""
     forecast = ctx.get("forecast")
@@ -784,6 +815,7 @@ DISPATCH = {
     "grid_dca": sig_grid_dca,
     "social_spike": sig_social,
     "news_spike": sig_news,
+    "contrarian_news": sig_contrarian,
 }
 
 
