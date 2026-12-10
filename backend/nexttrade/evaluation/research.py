@@ -15,7 +15,7 @@ from nexttrade.anomalies import detect
 from nexttrade.config import Settings
 from nexttrade.data import Market
 from nexttrade.evaluation.backtest import portfolio_returns, trade_count
-from nexttrade.evaluation.costs import cost_for
+from nexttrade.evaluation.costs import cost_for, liquidity_scaled_costs
 from nexttrade.evaluation.metrics import (
     aggregate_bars,
     compounded_annual,
@@ -118,6 +118,7 @@ def _context(market: Market, score: np.ndarray, intensity: np.ndarray, end: int 
         funding=market.funding[:stop],
         sentiment=score[:stop],
         intensity=intensity[:stop],
+        forecast=None if market.forecast is None else market.forecast[:stop],
     )
 
 
@@ -269,7 +270,11 @@ def _reasons(view_metrics: dict, holdout_sharpe: float | None, pbo: float | None
 
 
 def run_research(market: Market, settings: Settings) -> ResearchResult:
-    costs = np.array([cost_for(name).one_way for name in market.asset_classes], dtype=float)
+    base_costs = np.array([cost_for(name).one_way for name in market.asset_classes], dtype=float)
+    if settings.mode == "real":
+        costs = liquidity_scaled_costs(market.close, market.volume, market.asset_classes)
+    else:
+        costs = base_costs
     sentiment = build_sentiment(market.events, default_sources(), market.close, lookback=3, horizon=1)
     multiplier, hits = detect(
         market.symbols,

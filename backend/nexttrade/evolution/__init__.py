@@ -23,6 +23,8 @@ _PREFIX = {
     "momentum": "MO",
     "pairs": "PA",
     "lead_lag": "LL",
+    "cross_section": "XS",
+    "context": "CX",
     "opening_range_breakout": "ORB",
     "scheduled_event": "SEV",
     "funding_carry": "FC",
@@ -319,8 +321,10 @@ def evolve(
             if idea.book == book:
                 children.append(idea)
         missing = [name for name in FAMILIES if book_for(name) == book and all(g.strategy_type != name for g in survivors)]
+        # Keep one slot for crossover or mutation when there is room, so a generation is not only immigrants.
+        immigrant_cap = n_new if n_new <= 1 else n_new - 1
         for name in missing:
-            if len(children) >= n_new:
+            if len(children) >= immigrant_cap:
                 break
             child = random_genome(rng, name, generation, ids, global_limits, n_assets)
             children.append(child)

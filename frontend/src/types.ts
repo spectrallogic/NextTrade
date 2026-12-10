@@ -166,5 +166,49 @@ export type Snapshot = {
     by_family: { family: string; label: string; n: number; funded: number; research_alloc: number; best_oos_sharpe: number; best_deflated_sharpe: number; word_seeds: string[][] }[];
   };
   ideas?: { id: string; words: string[]; family: string }[];
-  universe?: { symbols?: number; bars?: number; survivorship?: string; by_class?: Record<string, number> } | null;
+  model_comparison?: {
+    skipped?: boolean;
+    model_used?: string;
+    baseline_book?: {
+      research_return: number;
+      oos_mean_daily: number;
+      max_drawdown: number;
+      deflated_sharpe: number;
+      highest_checkpoint: string | null;
+      funded_count: number;
+    };
+    scratch_signal?: {
+      oos_mean_daily: number;
+      max_drawdown: number;
+      deflated_sharpe: number;
+      highest_checkpoint: string | null;
+      oos_days: number;
+    };
+    pretrained_signal?: {
+      available?: boolean;
+      reason?: string;
+      encoder?: string;
+      oos_mean_daily?: number;
+      max_drawdown?: number;
+      deflated_sharpe?: number;
+      highest_checkpoint?: string | null;
+      oos_days?: number;
+    };
+    news_embeddings?: { enabled: boolean; model?: string };
+  } | null;
+  universe?: {
+    symbols?: number;
+    bars?: number;
+    survivorship?: string;
+    by_class?: Record<string, number>;
+    intraday_crypto?: {
+      note?: string;
+      mean_daily?: number | null;
+      days?: number;
+      funded_count?: number;
+      max_drawdown?: number;
+      deflated_sharpe?: number;
+      highest_hit?: string | null;
+    };
+  } | null;
 };

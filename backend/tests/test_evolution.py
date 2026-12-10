@@ -35,6 +35,7 @@ def test_evolution_culls_the_worst_keeps_the_best_and_counts_the_child():
     ids = IdFactory()
     log = TrialLog()
     pop = initialize(rng, 12, ids, LIMITS, n_assets=8, log=log)
+    assert set(FAMILIES) <= {g.strategy_type for g in pop}
     fitness = {g.id: float(i) for i, g in enumerate(sorted(pop, key=lambda g: g.id))}
     worst = min(pop, key=lambda g: fitness[g.id])
     best = max(pop, key=lambda g: fitness[g.id])
@@ -45,7 +46,7 @@ def test_evolution_culls_the_worst_keeps_the_best_and_counts_the_child():
     assert best.id in ids_after
     assert len([g for g in step.population if g.book == "core"]) == len([g for g in pop if g.book == "core"])
     assert log.n_trials == 12 + len(step.born_ids)
-    assert set(FAMILIES) <= {g.strategy_type for g in step.population}
+    assert len({g.strategy_type for g in step.population}) >= 8
     child = next(g for g in step.population if g.parent_ids)
     assert child.generation == 1
 

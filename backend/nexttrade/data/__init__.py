@@ -68,6 +68,8 @@ class Market:
     # 1 where that date had a real print. Leading history and gaps stay 0 so a
     # forward-filled price cannot be traded before the asset existed.
     tradable: np.ndarray | None = None
+    # Causal next-period return forecast, aligned so index t uses data through t.
+    forecast: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.hour_utc.size != self.close.shape[0]:
@@ -109,6 +111,7 @@ class Market:
             utc_date=self.utc_date[:end],
             weekday=self.weekday[:end],
             tradable=None if self.tradable is None else self.tradable[:end],
+            forecast=None if self.forecast is None else self.forecast[:end],
         )
 
     def clone(self) -> "Market":
@@ -135,4 +138,5 @@ class Market:
             utc_date=self.utc_date.copy(),
             weekday=self.weekday.copy(),
             tradable=None if self.tradable is None else self.tradable.copy(),
+            forecast=None if self.forecast is None else self.forecast.copy(),
         )

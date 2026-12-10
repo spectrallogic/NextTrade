@@ -9,6 +9,8 @@ const FAMILY: Record<string, string> = {
   momentum: "#9cbaa4",
   pairs: "#c9b79a",
   lead_lag: "#7f9c90",
+  cross_section: "#6f8fbf",
+  context: "#b9a0c9",
   opening_range_breakout: "#d0897c",
   scheduled_event: "#c9a27a",
   funding_carry: "#a8b0a4",
@@ -93,6 +95,7 @@ export function App() {
         </div>
       )}
       <Milestones data={data} />
+      <ModelCompare data={data} />
       <p className="banner">
         {data.warnings[0]} {data.warnings[1]} Stretch touches: {data.benchmark.touch_count} of {data.benchmark.days} days.
         Capital funded: {data.gates.funded_count}.
@@ -216,8 +219,45 @@ function Milestones({ data }: { data: Snapshot }) {
       <p className="faint">
         Paper-subset average {signedPct(board.mean_daily, 3)} over {board.days} out-of-sample days.
         Max drawdown {signedPct(board.max_drawdown)}. Deflated Sharpe {num(board.deflated_sharpe)}. {board.note}
+        {data.universe?.intraday_crypto?.note ? ` ${data.universe.intraday_crypto.note}` : ""}
+        {data.universe?.intraday_crypto?.mean_daily != null
+          ? ` Hourly crypto book average ${signedPct(data.universe.intraday_crypto.mean_daily, 3)} over ${data.universe.intraday_crypto.days} days, funded ${data.universe.intraday_crypto.funded_count}.`
+          : ""}
       </p>
     </section>
+  );
+}
+
+function ModelCompare({ data }: { data: Snapshot }) {
+  const board = data.model_comparison;
+  if (!board || board.skipped) return null;
+  const rows = [
+    ["Non-model book", board.baseline_book?.oos_mean_daily, board.baseline_book?.max_drawdown, board.baseline_book?.deflated_sharpe, board.baseline_book?.highest_checkpoint],
+    ["Scratch transformer", board.scratch_signal?.oos_mean_daily, board.scratch_signal?.max_drawdown, board.scratch_signal?.deflated_sharpe, board.scratch_signal?.highest_checkpoint],
+    ["Chronos-Bolt-Tiny", board.pretrained_signal?.oos_mean_daily, board.pretrained_signal?.max_drawdown, board.pretrained_signal?.deflated_sharpe, board.pretrained_signal?.highest_checkpoint],
+  ] as const;
+  return (
+    <article className="card" style={{ marginTop: 12 }}>
+      <h2>Model vs book</h2>
+      <p className="faint">
+        Same costs, same out-of-sample days, same deflated Sharpe. News embeddings are {board.news_embeddings?.enabled ? "on" : "off"}.
+        The frozen encoder is Chronos-Bolt-Tiny (Apache-2.0), scored on crypto, gold, oil, Tesla, and Nvidia inside the broad panel. Neither model is allowed to lever.
+      </p>
+      <table>
+        <thead><tr><th></th><th>OOS avg/day</th><th>Max DD</th><th>DSR</th><th>Checkpoint</th></tr></thead>
+        <tbody>
+          {rows.map(([name, mean, dd, dsr, hit]) => (
+            <tr key={name}>
+              <td>{name}</td>
+              <td className="mono">{signedPct(mean ?? null, 3)}</td>
+              <td className="mono">{signedPct(dd ?? null)}</td>
+              <td className="mono">{num(dsr ?? null)}</td>
+              <td>{hit || "not hit"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </article>
   );
 }
 

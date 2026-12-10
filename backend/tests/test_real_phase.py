@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from nexttrade.config import Settings, apply_real_window
 from nexttrade.data.history import _ffill_with_mask, parse_yahoo_chart
@@ -137,6 +138,131 @@ def test_real_window_fits_and_stays_daily():
     assert settings.bars_per_day == 1
     assert settings.burn_days + settings.holdout_days < 1000
     assert settings.population == 12
+
+
+def test_point_in_time_membership_does_not_look_ahead():
+    from nexttrade.data.membership import membership_mask, parse_pit_csv
+
+    text = "date,tickers\n2020-01-02,\"AAA,BBB\"\n2020-01-05,\"AAA,CCC\"\n"
+    rows = parse_pit_csv(text)
+    dates = np.array([20200101, 20200102, 20200103, 20200104, 20200105])
+    mask = membership_mask(dates, ["AAA", "BBB", "CCC", "SPY"], ["equity", "equity", "equity", "etf"], rows)
+    # Before the first snapshot, equities are out. The ETF is not in the file.
+    assert mask[0, 0] == 0
+    assert mask[1, 1] == 1  # BBB is in on the 2nd
+    assert mask[2, 1] == 1  # still in on the 3rd; the 5th snapshot is not used yet
+    assert mask[2, 2] == 0  # CCC is not in until the 5th
+    assert mask[4, 2] == 1
+    assert mask[4, 1] == 0  # BBB was removed
+    assert mask[:, 3].tolist() == [1, 1, 1, 1, 1]
+
+
+def test_cross_section_is_long_only_and_capped():
+    from nexttrade.strategies import SignalContext, compute_signal
+
+    n, assets = 80, 6
+    close = np.cumprod(1 + np.linspace(-0.001, 0.004, assets) + np.zeros((n, 1)), axis=0) * 100
+    # Give each column its own drift.
+    drift = np.linspace(-0.002, 0.004, assets)
+    noise = np.random.default_rng(0).normal(0, 0.001, size=(n, assets))
+    rets = drift + noise
+    close = 100 * np.cumprod(1 + rets, axis=0)
+    hours = np.arange(n) % 24
+    dates = np.full(n, 20200101)
+    ctx = SignalContext(
+        symbols=[f"S{i}" for i in range(assets)],
+        high=close * 1.01,
+        low=close * 0.99,
+        hour_utc=hours,
+        ny_hour=hours,
+        ny_date=dates,
+        utc_date=dates,
+        funding=np.zeros_like(close),
+        sentiment=np.zeros_like(close),
+        intensity=np.zeros_like(close),
+    )
+    signal = compute_signal(
+        "cross_section",
+        {"lookback": 21, "top_frac": 0.3},
+        {"risk_budget": 1.0, "name_cap": 0.1},
+        {"stop_pct": 0.02, "gross_cap": 0.8},
+        close,
+        hours,
+        ["equity"] * assets,
+        ctx,
+        {"max_position_pct": 0.1, "max_gross_pct": 0.8, "stop_loss_pct": 0.03},
+    )
+    assert np.nanmin(signal) >= -1e-9
+    assert np.nanmax(signal.sum(axis=1)) <= 0.8 + 1e-6
+
+
+def test_liquidity_costs_never_undercut_the_base_schedule():
+    from nexttrade.evaluation.costs import cost_for, liquidity_scaled_costs
+
+    close = np.full((40, 3), 100.0)
+    volume = np.array([1.0, 10.0, 1000.0]) * np.ones((40, 1))
+    costs = liquidity_scaled_costs(close, volume, ["equity", "equity", "equity"])
+    base = cost_for("equity").one_way
+    assert costs.shape == close.shape
+    assert np.nanmin(costs) >= base - 1e-12
+    assert np.nanmax(costs) <= base * 3 + 1e-9
+
+
+def test_tenfold_listing_jump_earns_nothing():
+    from nexttrade.evaluation.backtest import portfolio_returns
+
+    close = np.array([[1.0, 10.0], [1.0, 10.0], [1.0, 100000.0], [1.0, 100000.0]])
+    signal = np.ones_like(close) * 0.1
+    pnl = portfolio_returns(signal, close, np.array([0.0, 0.0]))
+    assert abs(pnl).max() < 0.05
+
+
+def test_scratch_forecast_does_not_read_future_prices():
+    pytest.importorskip("torch")
+    from nexttrade.model import scratch_forecast
+
+    rng = np.random.default_rng(0)
+    base = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, size=(120, 2)), axis=0))
+    close = np.column_stack([base, base[:, 0]])
+    symbols = ["BTC-USD", "ETH-USD", "AAA"]
+    original = scratch_forecast(close, symbols, 7, 30, 40)
+    corrupt = close.copy()
+    corrupt[90:] *= 5.0
+    shifted = scratch_forecast(corrupt, symbols, 7, 30, 40)
+    assert np.allclose(original[:90], shifted[:90])
+
+
+def test_context_signal_is_flat_without_a_forecast():
+    from nexttrade.strategies import SignalContext, compute_signal
+
+    n = 12
+    close = np.linspace(100, 110, n)[:, None]
+    hours = np.arange(n) % 24
+    dates = np.full(n, 20200101)
+    ctx = SignalContext(
+        symbols=["BTC-USD"],
+        high=close,
+        low=close,
+        hour_utc=hours,
+        ny_hour=hours,
+        ny_date=dates,
+        utc_date=dates,
+        funding=np.zeros_like(close),
+        sentiment=np.zeros_like(close),
+        intensity=np.zeros_like(close),
+    )
+    signal = compute_signal(
+        "context",
+        {"scale": 1.0},
+        {"risk_budget": 1.0, "name_cap": 0.1},
+        {"stop_pct": 0.02, "gross_cap": 0.8},
+        close,
+        hours,
+        ["crypto"],
+        ctx,
+        {"max_position_pct": 0.1, "max_gross_pct": 0.8, "stop_loss_pct": 0.03},
+    )
+    assert np.all(signal == 0)
 
 
 def test_private_output_is_gitignored():
