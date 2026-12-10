@@ -244,6 +244,9 @@ function Milestones({ data }: { data: Snapshot }) {
         {data.universe?.ga_search?.ran
           ? ` GA trials ${data.universe.ga_search.trials}. Champion holdout ${signedPct(data.universe.ga_search.champion?.costed_mean, 3)} (n=${data.universe.ga_search.champion?.n ?? "—"}, t=${num(data.universe.ga_search.champion?.newey_west_t)}) ${data.universe.ga_search.champion?.sleeve}. Ensemble ${signedPct(data.universe.ga_search.ensemble?.costed_mean, 3)} ${data.universe.ga_search.ensemble?.sleeve}.`
           : ""}
+        {data.universe?.ga_big?.ran
+          ? ` Big GA trials ${data.universe.ga_big.trials} on ${data.universe.ga_big.names} names. Champion holdout ${signedPct(data.universe.ga_big.champion?.costed_mean, 3)} (n=${data.universe.ga_big.champion?.n ?? "—"}, t=${num(data.universe.ga_big.champion?.newey_west_t)}) ${data.universe.ga_big.champion?.sleeve}. Ensemble ${signedPct(data.universe.ga_big.ensemble?.costed_mean, 3)} ${data.universe.ga_big.ensemble?.sleeve}.`
+          : ""}
       </p>
     </section>
   );

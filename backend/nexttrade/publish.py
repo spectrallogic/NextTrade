@@ -140,6 +140,30 @@ def main() -> None:
                 epass=ens.get("stat_pass"),
             )
         )
+    big = universe.get("ga_big") or {}
+    if big:
+        champ = big.get("champion") or {}
+        ens = big.get("ensemble") or {}
+        print(
+            "ga_big_ran={ran} ga_big_names={names} ga_big_trials={trials} ga_big_pbo={pbo} ga_big_sleeve={sleeve} "
+            "big_champion_mean={cmean} big_champion_t={ct} big_champion_n={cn} big_champion_pass={cpass} big_champion_dsr={cdsr} "
+            "big_ensemble_mean={emean} big_ensemble_t={et} big_ensemble_n={en} big_ensemble_pass={epass}".format(
+                ran=big.get("ran"),
+                names=big.get("names"),
+                trials=big.get("trials"),
+                pbo=_round_or_none(big.get("pbo"), 3),
+                sleeve=big.get("sleeve"),
+                cmean=_round_or_none(champ.get("costed_mean")),
+                ct=_round_or_none(champ.get("newey_west_t"), 3),
+                cn=champ.get("n"),
+                cpass=champ.get("stat_pass"),
+                cdsr=_round_or_none(champ.get("deflated_sharpe"), 3),
+                emean=_round_or_none(ens.get("costed_mean")),
+                et=_round_or_none(ens.get("newey_west_t"), 3),
+                en=ens.get("n"),
+                epass=ens.get("stat_pass"),
+            )
+        )
     models = report.get("model_comparison") or {}
     scratch = models.get("scratch_signal") or {}
     pre = models.get("pretrained_signal") or {}
