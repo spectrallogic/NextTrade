@@ -1,0 +1,9 @@
+services:
+  nexttrade:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      NEXTTRADE_MODE: demo
+      NEXTTRADE_LIVE_TRADING_ENABLED: "false"
+    restart: unless-stopped
