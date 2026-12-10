@@ -13,6 +13,7 @@ const FAMILY: Record<string, string> = {
   relative_value: "#8aa38b",
   ensemble: "#c4b48a",
   context: "#b9a0c9",
+  contrarian_news: "#d7a08a",
   opening_range_breakout: "#d0897c",
   scheduled_event: "#c9a27a",
   funding_carry: "#a8b0a4",
@@ -230,6 +231,9 @@ function Milestones({ data }: { data: Snapshot }) {
           : ""}
         {data.universe?.intraday_crypto_15m?.mean_daily != null
           ? ` 15-minute crypto book average ${signedPct(data.universe.intraday_crypto_15m.mean_daily, 3)} over ${data.universe.intraday_crypto_15m.days} days, funded ${data.universe.intraday_crypto_15m.funded_count}.`
+          : ""}
+        {data.universe?.news?.confirmation?.n != null
+          ? ` Confirmation fade n=${data.universe.news.confirmation.n}, costed 1-day ${signedPct(data.universe.news.confirmation.costed_fade_1, 3)}, 5-day ${signedPct(data.universe.news.confirmation.fade_mean_5, 3)}, 24-day ${signedPct(data.universe.news.confirmation.fade_mean_24, 3)}.`
           : ""}
       </p>
     </section>

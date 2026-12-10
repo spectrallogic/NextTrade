@@ -211,6 +211,13 @@ export type Snapshot = {
       sources?: string;
       gdelt?: string;
       note?: string;
+      confirmation?: {
+        n?: number;
+        costed_fade_1?: number | null;
+        fade_mean_1?: number | null;
+        fade_mean_5?: number | null;
+        fade_mean_24?: number | null;
+      };
     };
   } | null;
 };

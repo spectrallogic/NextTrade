@@ -279,11 +279,15 @@ def run_research(market: Market, settings: Settings) -> ResearchResult:
     from nexttrade.sentiment.scoring import Source
 
     sources = default_sources()
-    if any(event.source in {"gdelt", "yahoo_rss", "coindesk"} for event in market.events):
+    archive_sources = {"gdelt", "yahoo_rss", "coindesk", "gdelt_export", "edgar", "hn"}
+    if any(event.source in archive_sources for event in market.events):
         sources = sources + [
             Source("gdelt", "GDELT", "news", hits=6, trials=10),
+            Source("gdelt_export", "GDELT daily files", "news", hits=6, trials=10),
             Source("yahoo_rss", "Yahoo headlines", "news", hits=6, trials=10),
             Source("coindesk", "CoinDesk", "news", hits=6, trials=10),
+            Source("edgar", "SEC EDGAR 8-K", "news", hits=6, trials=10),
+            Source("hn", "Hacker News", "news", hits=6, trials=10),
         ]
     sentiment = build_sentiment(market.events, sources, market.close, lookback=3, horizon=1)
     multiplier, hits = detect(
@@ -512,6 +516,9 @@ def _pbo(seen, population, market, sentiment, multiplier, costs, holdout_start, 
         signal = signal * multiplier[:holdout_start]
         daily = aggregate_bars(portfolio_returns(signal, market.close[:holdout_start], costs), settings.bars_per_day)
         columns.append(daily)
+    from nexttrade.evaluation.metrics import collapse_candidate_paths
+
+    columns = collapse_candidate_paths(columns)
     if len(columns) < 2:
         return None
     length = min(col.size for col in columns)

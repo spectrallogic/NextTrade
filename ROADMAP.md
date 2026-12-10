@@ -15,6 +15,7 @@ What is in the tree now: a broad daily panel, walk-forward with the existing gat
 - Free headlines (GDELT and RSS) with a next-session lag, bge-small and FinBERT when weights load, and a lexicon when they do not. News spikes skip hype. See `docs/INPUTS.md`.
 - Hourly Yahoo bars for the focus equities and ETFs, a longer Coinbase hourly tape, and a 15-minute Coinbase tape. Each is a separate book with the same gates.
 - Relative-value spreads and an equal-weight ensemble of weak signals. Neither can lever.
+- A pre-registered one-bar fade of headline polarity on a confirmation sample that excludes the PR #4 Yahoo headlines. See `docs/CONTRARIAN.md`.
 
 ## Next iterations
 

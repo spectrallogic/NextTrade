@@ -378,6 +378,80 @@ def test_news_spike_does_not_chase_hype():
     assert np.all(signal == 0)
 
 
+def test_gdelt_file_date_is_the_seen_date_and_motive_titles_are_closed():
+    from nexttrade.data.archives import parse_gdelt_day
+    from nexttrade.data.news import is_motive, title_sha
+
+    columns = [""] * 58
+    columns[1] = "20100101"
+    columns[6] = "TESLA"
+    columns[16] = "GROUP"
+    columns[34] = "5"
+    columns[-1] = "http://example.test/tesla"
+    rows = parse_gdelt_day("\t".join(columns), "20200106")
+    assert rows[0]["seen"].startswith("2020-01-06")
+    assert rows[0]["symbols"] == ["TSLA"]
+    assert rows[0]["polarity"] == 0.5
+    assert is_motive({"source": "yahoo_rss", "seen": "2026-06-01T12:00:00+00:00", "title": "a fresh headline"})
+    assert not is_motive({"source": "gdelt_export", "seen": "2020-01-06T12:00:00+00:00", "title": "TESLA GROUP"})
+    assert len(title_sha("Hello   World")) == 64
+
+
+def test_contrarian_fades_and_confirmation_is_costed():
+    from nexttrade.data.news import confirmation_report
+    from nexttrade.sentiment.scoring import Event
+    from nexttrade.strategies import SignalContext, compute_signal
+
+    n = 6
+    close = np.full((n, 1), 100.0)
+    hours = np.full(n, 16)
+    dates = np.arange(n) + 20200101
+    sentiment = np.zeros((n, 1))
+    sentiment[2, 0] = 0.8
+    intensity = np.ones((n, 1))
+    limits = {"max_position_pct": 0.1, "max_gross_pct": 0.8, "stop_loss_pct": 0.03}
+    ctx = SignalContext(
+        symbols=["NVDA"],
+        high=close,
+        low=close,
+        hour_utc=hours,
+        ny_hour=hours,
+        ny_date=dates,
+        utc_date=dates,
+        funding=np.zeros_like(close),
+        sentiment=sentiment,
+        intensity=intensity,
+    )
+    kwargs = dict(
+        sizing={"risk_budget": 1.0, "name_cap": 0.1},
+        risk={"stop_pct": 0.02, "gross_cap": 0.8},
+        close=close,
+        hours=hours,
+        asset_classes=["equity"],
+        ctx=ctx,
+        global_limits=limits,
+    )
+    follow = compute_signal("news_spike", {"threshold": 0.2, "hold_bars": 1}, **kwargs)
+    fade = compute_signal("contrarian_news", {"threshold": 0.2, "hold_bars": 1}, **kwargs)
+    assert follow[2, 0] > 0
+    assert fade[2, 0] < 0
+    assert abs(fade[2, 0] + follow[2, 0]) < 1e-9
+    prices = np.array([[100.0], [100.0], [100.0], [90.0], [90.0], [90.0]])
+    report = confirmation_report([Event(2, "gdelt_export", 0, 1, "up")], prices, ["equity"])
+    assert report["n"] == 1
+    assert report["fade_mean_1"] > 0
+    assert report["costed_fade_1"] < report["fade_mean_1"]
+
+
+def test_pbo_collapses_clones_and_flat_paths():
+    from nexttrade.evaluation.metrics import collapse_candidate_paths
+
+    noisy = np.array([0.01, -0.02, 0.03, 0.01])
+    other = np.array([0.02, 0.01, -0.01, 0.0])
+    kept = collapse_candidate_paths([noisy, noisy.copy(), np.zeros(4), other])
+    assert len(kept) == 2
+
+
 def test_gates_are_unchanged():
     settings = Settings()
     assert settings.dsr_min == 0.95
