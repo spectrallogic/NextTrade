@@ -525,6 +525,41 @@ def test_ga_names_are_d_e_f_equities_and_a_short_panel_stays_report_only():
     assert report["funded"] is False or report["champion"]["stat_pass"] is True
 
 
+def test_crowd_stays_off_without_the_flag(monkeypatch):
+    monkeypatch.delenv("NEXTTRADE_CROWD", raising=False)
+    from nexttrade.crowd.eval import evaluate_crowd
+
+    assert evaluate_crowd(object())["ran"] is False
+
+
+def test_wednesday_grid_misses_the_monday_and_thursday_files():
+    from datetime import datetime, timedelta
+
+    from nexttrade.crowd.feeds import wednesday_dates
+
+    days = set(wednesday_dates())
+    assert days
+    assert all(datetime.strptime(day, "%Y%m%d").weekday() == 2 for day in days)
+    mondays = {(datetime(2016, 1, 4) + timedelta(days=7 * i)).strftime("%Y%m%d") for i in range(600)}
+    thursdays = {(datetime(2016, 1, 7) + timedelta(days=7 * i)).strftime("%Y%m%d") for i in range(600)}
+    assert not days & mondays
+    assert not days & thursdays
+    origin = datetime(2016, 1, 6)
+    parsed = [datetime.strptime(day, "%Y%m%d") for day in days]
+    assert all((day - origin).days % 7 == 0 for day in parsed)
+    assert min(parsed) < datetime(2024, 1, 2)
+    assert max(parsed) <= datetime(2024, 6, 28)
+    assert any(datetime(2024, 1, 2) <= day <= datetime(2024, 6, 28) for day in parsed)
+
+
+def test_simulator_shows_fat_tails_clustering_and_volume():
+    from nexttrade.crowd.simulator import fingerprints_present, simulate, stylized_facts
+
+    facts = stylized_facts(**simulate())
+    assert fingerprints_present(facts)
+    assert facts["kurtosis"] > 3.0
+
+
 def test_scaled_search_names_and_it_stays_off_without_the_flag():
     from nexttrade.evaluation.ga_scale import complexity, evaluate_ga_big, scale_names
 

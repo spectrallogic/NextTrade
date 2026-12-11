@@ -1,0 +1,40 @@
+name: crowd
+
+# Hand-dispatched crowd readings. Not on the weekday schedule.
+# No paid runners. Does not upload results. Public logs print only lockdown.
+# The crowd downloads stay off unless NEXTTRADE_CROWD=1, which this file sets.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crowd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: data/cache
+          key: market-cache-${{ github.run_id }}
+          restore-keys: |
+            market-cache-
+      - name: Install
+        run: python -m pip install -r backend/requirements.txt
+      - name: Crowd readings
+        env:
+          NEXTTRADE_MODE: real
+          NEXTTRADE_MODELS: "0"
+          NEXTTRADE_NEWS: "0"
+          NEXTTRADE_GA: "0"
+          NEXTTRADE_GA_BIG: "0"
+          NEXTTRADE_CROWD: "1"
+          NEXTTRADE_LIVE_TRADING_ENABLED: "false"
+          PYTHONPATH: backend
+        run: python -m nexttrade.publish

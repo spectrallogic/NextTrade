@@ -66,6 +66,34 @@ def weekly_gdelt_dates() -> list[str]:
     return out
 
 
+def count_focus_rows(text: str) -> dict[str, tuple[int, float]]:
+    """Uncapped article counts and mean polarity. The 15-row cap is for the other tape."""
+    buckets: dict[str, list[float]] = {}
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 36:
+            continue
+        blob = f"{parts[6]} {parts[16]} {parts[-1]}".upper()
+        try:
+            tone = float(parts[34])
+        except ValueError:
+            continue
+        if abs(tone) < 0.5:
+            continue
+        matched = False
+        for pattern, tags in _RULES:
+            if pattern.search(blob):
+                matched = True
+                for tag in tags:
+                    buckets.setdefault(tag, []).append(max(-1.0, min(1.0, tone / 10.0)))
+        if not matched:
+            continue
+    return {
+        symbol: (len(tones), float(sum(tones) / len(tones)) if tones else 0.0)
+        for symbol, tones in buckets.items()
+    }
+
+
 def parse_gdelt_day(text: str, file_date: str) -> list[dict]:
     """Keep focus rows. Seen-date is the file date, not SQLDATE."""
     buckets: dict[str, list[tuple[float, dict]]] = {}

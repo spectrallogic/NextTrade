@@ -164,6 +164,29 @@ def main() -> None:
                 epass=ens.get("stat_pass"),
             )
         )
+    crowd = universe.get("crowd") or {}
+    if crowd.get("ran"):
+        bits = []
+        for row in crowd.get("hypotheses") or []:
+            bits.append(
+                "{name} n={n} mean={mean} t={t} holm={holm} stat={stat} sleeve={sleeve}".format(
+                    name=row.get("name"),
+                    n=row.get("n"),
+                    mean=_round_or_none(row.get("costed_mean")),
+                    t=_round_or_none(row.get("newey_west_t"), 3),
+                    holm=row.get("holm"),
+                    stat=row.get("stat_pass"),
+                    sleeve=row.get("sleeve"),
+                )
+            )
+        print(
+            "crowd_sleeve={sleeve} crowd_pbo={pbo} sim_ok={sim} {rows}".format(
+                sleeve=crowd.get("sleeve"),
+                pbo=_round_or_none(crowd.get("pbo"), 3),
+                sim=crowd.get("simulator_ok"),
+                rows=" | ".join(bits),
+            )
+        )
     models = report.get("model_comparison") or {}
     scratch = models.get("scratch_signal") or {}
     pre = models.get("pretrained_signal") or {}
