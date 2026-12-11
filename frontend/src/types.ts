@@ -232,6 +232,21 @@ export type Snapshot = {
         form4?: { names?: Record<string, { filings: number | null; last_code: string | null }> };
       };
     };
+    shortvol?: {
+      ran?: boolean;
+      sleeve?: string;
+      pbo?: number | null;
+      hypotheses?: {
+        name: string;
+        n: number;
+        costed_mean: number | null;
+        newey_west_t: number | null;
+        holm?: boolean;
+        sleeve?: string;
+      }[];
+      years?: { year: string; n: number; costed_mean: number | null; newey_west_t: number | null }[];
+      regimes?: { name: string; n: number; costed_mean: number | null; newey_west_t: number | null }[];
+    };
     ga_big?: {
       ran?: boolean;
       names?: number;

@@ -653,6 +653,64 @@ def test_gates_are_unchanged():
     assert settings.max_gross_pct <= 1.0
 
 
+def test_shortvol_stays_off_without_the_flag(monkeypatch):
+    monkeypatch.delenv("NEXTTRADE_SHORTVOL", raising=False)
+    from nexttrade.shortvol.eval import evaluate_shortvol
+
+    assert evaluate_shortvol(object())["ran"] is False
+
+
+def test_shortvol_windows_match_the_preregistration():
+    from nexttrade.shortvol.eval import banned, covid, holdout, rate_label, stress
+
+    assert holdout(20140602) and holdout(20151231) and not holdout(20160104)
+    assert banned(20220615) and banned(20240301) and not banned(20240701)
+    assert stress(20100104) and stress(20240702) and not stress(20140602) and not stress(20220615)
+    assert rate_label(20140602) == "other"
+    assert rate_label(20151217) == "hike"
+    assert rate_label(20200301) == "cut"
+    assert rate_label(20240919) == "cut"
+    assert rate_label(20220317) == "hike"
+    assert rate_label(20260917) == "hike"
+    assert covid(20200301) and not covid(20200401)
+
+
+def test_short_file_parser_reads_both_layouts():
+    from nexttrade.shortvol.feeds import parse_short_file
+
+    modern = "Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n20140102|SPY|40|1|100|Q\n"
+    older = "Date|Symbol|ShortVolume|TotalVolume|Market\n20090803|SPY|25|100|Q\n20090803|QQQ|10|40|Q\n"
+    assert parse_short_file(modern, {"SPY"})["SPY"] == (40.0, 100.0)
+    assert parse_short_file(older, {"SPY", "QQQ"})["QQQ"] == (10.0, 40.0)
+
+
+def test_extreme_short_volume_fires_and_the_banned_window_is_dropped():
+    from nexttrade.shortvol.eval import NAMES, score_panel
+
+    early = [20100101 + i for i in range(65)]
+    hold = [20140602 + i for i in range(8)]
+    late = [20220601 + i for i in range(7)]
+    calendar = np.array(early + hold + late)
+    n = calendar.size
+    close = np.full((n, len(NAMES)), 100.0)
+    close[65:, 0] = 100.0 * np.cumprod(np.full(n - 65, 1.01))
+    vix = np.full(n, 12.0)
+    vix[65] = 30.0
+    spy = {int(day): 0.10 for day in early}
+    spy[20140601] = 0.01
+    spy[20140602] = 0.80
+    spy[20220601] = 0.80
+    rows = [spy if symbol == "SPY" else {} for symbol in NAMES]
+    # 20140601 is not on the calendar; the holdout spike is.
+    report = score_panel(calendar, close, vix, rows)
+    h12, h12b = report["hypotheses"]
+    assert h12["n"] >= 1
+    assert h12b["n"] >= 1
+    assert h12["sleeve"] == "report-only"
+    assert all(cell["year"] != "2022" for cell in report["years"])
+    assert report["pbo"] is None or report["sleeve"] == "report-only"
+
+
 def test_private_output_is_gitignored():
     from pathlib import Path
 

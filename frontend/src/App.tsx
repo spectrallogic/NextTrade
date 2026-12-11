@@ -99,6 +99,7 @@ export function App() {
       )}
       <Milestones data={data} />
       <Crowd data={data} />
+      <ShortVolume data={data} />
       <ModelCompare data={data} />
       <p className="banner">
         {data.warnings[0]} {data.warnings[1]} Stretch touches: {data.benchmark.touch_count} of {data.benchmark.days} days.
@@ -251,8 +252,69 @@ function Milestones({ data }: { data: Snapshot }) {
         {data.universe?.crowd?.ran
           ? ` Crowd sleeve ${data.universe.crowd.sleeve}. ${(data.universe.crowd.hypotheses || []).map((row) => `${row.name} ${signedPct(row.costed_mean, 3)} n=${row.n} t=${num(row.newey_west_t)} ${row.sleeve}`).join("; ")}.`
           : ""}
+        {data.universe?.shortvol?.ran
+          ? ` Short volume sleeve ${data.universe.shortvol.sleeve}. ${(data.universe.shortvol.hypotheses || []).map((row) => `${row.name} ${signedPct(row.costed_mean, 3)} n=${row.n} t=${num(row.newey_west_t)} ${row.sleeve}`).join("; ")}.`
+          : ""}
       </p>
     </section>
+  );
+}
+
+function ShortVolume({ data }: { data: Snapshot }) {
+  const board = data.universe?.shortvol;
+  if (!board?.ran) return null;
+  return (
+    <article className="card" style={{ marginTop: 12 }}>
+      <h2>Short volume</h2>
+      <p className="faint">
+        Frozen long-after-extreme-short-volume rule, plus the pre-declared high-VIX variant. Year and regime rows are the stress sample. The pass line is the 2014–2015 holdout. Market-maker shorts are inside the ratio and are not labeled.
+      </p>
+      <div className="pills">
+        <span className="pill">{board.sleeve}</span>
+        <span className="pill">PBO {num(board.pbo)}</span>
+      </div>
+      <table>
+        <thead><tr><th>Test</th><th>Episodes</th><th>Costed mean</th><th>t</th><th>Holm</th><th>Sleeve</th></tr></thead>
+        <tbody>
+          {(board.hypotheses || []).map((row) => (
+            <tr key={row.name}>
+              <td>{row.name}</td>
+              <td className="mono">{row.n}</td>
+              <td className="mono">{signedPct(row.costed_mean, 3)}</td>
+              <td className="mono">{num(row.newey_west_t)}</td>
+              <td>{row.holm ? "pass" : "fail"}</td>
+              <td>{row.sleeve}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table>
+        <thead><tr><th>Year</th><th>Episodes</th><th>Costed mean</th><th>t</th></tr></thead>
+        <tbody>
+          {(board.years || []).map((row) => (
+            <tr key={row.year}>
+              <td>{row.year}</td>
+              <td className="mono">{row.n}</td>
+              <td className="mono">{signedPct(row.costed_mean, 3)}</td>
+              <td className="mono">{num(row.newey_west_t)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table>
+        <thead><tr><th>Regime</th><th>Episodes</th><th>Costed mean</th><th>t</th></tr></thead>
+        <tbody>
+          {(board.regimes || []).map((row) => (
+            <tr key={row.name}>
+              <td>{row.name}</td>
+              <td className="mono">{row.n}</td>
+              <td className="mono">{signedPct(row.costed_mean, 3)}</td>
+              <td className="mono">{num(row.newey_west_t)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </article>
   );
 }
 
