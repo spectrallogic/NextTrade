@@ -115,6 +115,9 @@ class Desk:
         from nexttrade.crowd.eval import evaluate_crowd
 
         meta["crowd"] = evaluate_crowd(market)
+        from nexttrade.shortvol.eval import evaluate_shortvol
+
+        meta["shortvol"] = evaluate_shortvol(market)
         self.settings = apply_real_window(self.settings, market.n)
         self.meta = meta
         self.warnings = [

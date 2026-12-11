@@ -187,6 +187,31 @@ def main() -> None:
                 rows=" | ".join(bits),
             )
         )
+    shortvol = universe.get("shortvol") or {}
+    if shortvol.get("ran"):
+        bits = []
+        for row in shortvol.get("hypotheses") or []:
+            bits.append(
+                "{name} n={n} mean={mean} t={t} holm={holm} stat={stat} sleeve={sleeve} dsr={dsr} wf={wf} hold={hold}".format(
+                    name=row.get("name"),
+                    n=row.get("n"),
+                    mean=_round_or_none(row.get("costed_mean")),
+                    t=_round_or_none(row.get("newey_west_t"), 3),
+                    holm=row.get("holm"),
+                    stat=row.get("stat_pass"),
+                    sleeve=row.get("sleeve"),
+                    dsr=_round_or_none(row.get("deflated_sharpe"), 3),
+                    wf=_round_or_none(row.get("pre_holdout_sharpe"), 3),
+                    hold=_round_or_none(row.get("holdout_sharpe"), 3),
+                )
+            )
+        print(
+            "shortvol_sleeve={sleeve} shortvol_pbo={pbo} {rows}".format(
+                sleeve=shortvol.get("sleeve"),
+                pbo=_round_or_none(shortvol.get("pbo"), 3),
+                rows=" | ".join(bits),
+            )
+        )
     models = report.get("model_comparison") or {}
     scratch = models.get("scratch_signal") or {}
     pre = models.get("pretrained_signal") or {}
