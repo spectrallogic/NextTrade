@@ -1,0 +1,40 @@
+name: ga-big
+
+# Hand-dispatched genetic search. Not on the weekday schedule.
+# No paid runners. Does not upload results. Prints only lockdown in the
+# shared publish path when GITHUB_ACTIONS is set; the big search itself
+# stays off unless NEXTTRADE_GA_BIG=1, which this file sets.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: data/cache
+          key: market-cache-${{ github.run_id }}
+          restore-keys: |
+            market-cache-
+      - name: Install
+        run: python -m pip install -r backend/requirements.txt
+      - name: Scaled search
+        env:
+          NEXTTRADE_MODE: real
+          NEXTTRADE_MODELS: "0"
+          NEXTTRADE_NEWS: "0"
+          NEXTTRADE_GA: "0"
+          NEXTTRADE_GA_BIG: "1"
+          NEXTTRADE_LIVE_TRADING_ENABLED: "false"
+          PYTHONPATH: backend
+        run: python -m nexttrade.publish

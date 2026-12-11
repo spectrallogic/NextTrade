@@ -525,6 +525,16 @@ def test_ga_names_are_d_e_f_equities_and_a_short_panel_stays_report_only():
     assert report["funded"] is False or report["champion"]["stat_pass"] is True
 
 
+def test_scaled_search_names_and_it_stays_off_without_the_flag():
+    from nexttrade.evaluation.ga_scale import complexity, evaluate_ga_big, scale_names
+
+    symbols = ["DIS", "AAPL", "QCOM", "BTC-USD", "NVDA"]
+    classes = ["equity", "equity", "equity", "crypto", "equity"]
+    assert scale_names(symbols, classes) == [1, 3, 4]
+    assert complexity(("momentum", 21, "low", "off", "none", "any", "off")) == 1
+    assert evaluate_ga_big(object())["ran"] is False
+
+
 def test_holm_stops_at_the_first_failure():
     from nexttrade.evaluation.fresh_ideas import _holm
 
