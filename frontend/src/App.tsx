@@ -98,6 +98,7 @@ export function App() {
         </div>
       )}
       <Milestones data={data} />
+      <Crowd data={data} />
       <ModelCompare data={data} />
       <p className="banner">
         {data.warnings[0]} {data.warnings[1]} Stretch touches: {data.benchmark.touch_count} of {data.benchmark.days} days.
@@ -247,8 +248,67 @@ function Milestones({ data }: { data: Snapshot }) {
         {data.universe?.ga_big?.ran
           ? ` Big GA trials ${data.universe.ga_big.trials} on ${data.universe.ga_big.names} names. Champion holdout ${signedPct(data.universe.ga_big.champion?.costed_mean, 3)} (n=${data.universe.ga_big.champion?.n ?? "—"}, t=${num(data.universe.ga_big.champion?.newey_west_t)}) ${data.universe.ga_big.champion?.sleeve}. Ensemble ${signedPct(data.universe.ga_big.ensemble?.costed_mean, 3)} ${data.universe.ga_big.ensemble?.sleeve}.`
           : ""}
+        {data.universe?.crowd?.ran
+          ? ` Crowd sleeve ${data.universe.crowd.sleeve}. ${(data.universe.crowd.hypotheses || []).map((row) => `${row.name} ${signedPct(row.costed_mean, 3)} n=${row.n} t=${num(row.newey_west_t)} ${row.sleeve}`).join("; ")}.`
+          : ""}
       </p>
     </section>
+  );
+}
+
+function Crowd({ data }: { data: Snapshot }) {
+  const crowd = data.universe?.crowd;
+  if (!crowd?.ran) return null;
+  const read = crowd.readings || {};
+  const form4 = read.form4?.names || {};
+  return (
+    <article className="card" style={{ marginTop: 12 }}>
+      <h2>Crowd</h2>
+      <p className="faint">
+        Herding, hype, and large-actor flow. These readings are not a backtest. 13F bulk holdings and labeled on-chain whale transfers are not in the free tape.
+      </p>
+      <div className="pills">
+        <span className="pill">Herding CSAD {num(read.csad, 4)}</span>
+        <span className="pill">vs median {num(read.vs_median)}</span>
+        <span className="pill">Hype share {num(read.hype_share, 3)}</span>
+        <span className="pill">Duplicate titles {num(read.duplicate_share, 3)}</span>
+        <span className="pill">Tone dispersion {num(read.tone_dispersion, 3)}</span>
+        <span className="pill">Article z {num(read.article_z)}</span>
+        <span className="pill">Short ratio {num(read.short_ratio, 3)}</span>
+        <span className="pill">Short vs median {num(read.short_vs_median)}</span>
+        <span className="pill">Corrections {read.correction_mentions ?? "—"}</span>
+        <span className="pill">{crowd.simulator_ok ? "simulator facts ok" : "simulator facts weak"}</span>
+        <span className="pill">{crowd.sleeve}</span>
+      </div>
+      <p className="faint">Missing: {(read.missing || []).join("; ") || "none"}.</p>
+      <table>
+        <thead><tr><th>Test</th><th>Episodes</th><th>Costed mean</th><th>t</th><th>Holm</th><th>Sleeve</th></tr></thead>
+        <tbody>
+          {(crowd.hypotheses || []).map((row) => (
+            <tr key={row.name}>
+              <td>{row.name}</td>
+              <td className="mono">{row.n}</td>
+              <td className="mono">{signedPct(row.costed_mean, 3)}</td>
+              <td className="mono">{num(row.newey_west_t)}</td>
+              <td>{row.holm ? "pass" : "fail"}</td>
+              <td>{row.sleeve}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table>
+        <thead><tr><th>Form 4</th><th>Recent filings</th><th>Last code</th></tr></thead>
+        <tbody>
+          {Object.entries(form4).map(([symbol, row]) => (
+            <tr key={symbol}>
+              <td>{symbol}</td>
+              <td className="mono">{row.filings ?? "—"}</td>
+              <td className="mono">{row.last_code ?? "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </article>
   );
 }
 

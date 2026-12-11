@@ -112,6 +112,9 @@ class Desk:
         from nexttrade.evaluation.ga_scale import evaluate_ga_big
 
         meta["ga_big"] = evaluate_ga_big(market)
+        from nexttrade.crowd.eval import evaluate_crowd
+
+        meta["crowd"] = evaluate_crowd(market)
         self.settings = apply_real_window(self.settings, market.n)
         self.meta = meta
         self.warnings = [
